@@ -204,11 +204,27 @@ def vc_manager_farm_script():
                 print(f"[VC Manager] Could not stop a legacy task: {e}", type_="ERROR")
 
     # ==================== CUI INTEGRATION CORE ====================
+    # Updated CUI (made by cpores) with shared multi-script registry,
+    # automatic HTML escaping, Escape-to-close modals, and browser recovery.
+
+    if not hasattr(UI, "_cui_shared"):
+        UI._cui_shared = {
+            "registry": {},
+            "instances": {},
+            "state": {},
+            "cbs": {},
+            "seq": 0,
+            "last_sid": [None]
+        }
 
     class CUI:
-        registry = {}
-        instances = {}
-        state = {}
+        _shared = UI._cui_shared
+        registry = _shared["registry"]
+        instances = _shared["instances"]
+        state = _shared["state"]
+
+    CUI._shared["seq"] += 1
+    _cui_cb_name = f"_cui_cb_{CUI._shared['seq']}"
 
     def cui_new(type, name=None):
         def decorator(cls):
@@ -223,28 +239,31 @@ def vc_manager_farm_script():
             CUI.registry[e_name] = {
                 "class": cls,
                 "type": type,
-                "init_params": init_params
+                "init_params": init_params,
+                "cb": _cui_cb_name
             }
 
             if type == "callable":
                 def c_method(self, **kwargs):
-                    ins_id = f"__CUI_CALLABLE__{e_name}__{id(self)}_{id(kwargs)}".replace("-", "_")
+                    CUI._shared["seq"] += 1
+                    ins_id = f"__CUI_CALLABLE__{e_name}__{CUI._shared['seq']}"
                     CUI.instances[ins_id] = {"kwargs": kwargs, "type": "callable"}
                     valid_params = CUI.registry[e_name]["init_params"]
                     filtered_kwargs = {k: v for k, v in kwargs.items() if k in valid_params}
                     cb_names = [k for k, v in filtered_kwargs.items() if callable(v)]
                     props = {k: v for k, v in filtered_kwargs.items() if not callable(v)}
-                    props['hook_id'] = ins_id
+                    props["hook_id"] = ins_id
 
-                    t_ins_kwargs = {k: None for k in valid_params if k != 'self'}
+                    t_ins_kwargs = {k: None for k in valid_params if k != "self"}
                     t_ins = cls(**t_ins_kwargs)
                     html_template = t_ins.html
-                    create_js = t_ins.create_js() if hasattr(t_ins, 'create_js') and callable(t_ins.create_js) else None
-                    remove_js = t_ins.remove_js() if hasattr(t_ins, 'remove_js') and callable(t_ins.remove_js) else None
-                    allow_outside_click = kwargs.get('allow_outside_click', True)
+                    create_js = t_ins.create_js() if hasattr(t_ins, "create_js") and callable(t_ins.create_js) else None
+                    remove_js = t_ins.remove_js() if hasattr(t_ins, "remove_js") and callable(t_ins.remove_js) else None
+                    allow_outside_click = kwargs.get("allow_outside_click", True)
 
                     payload = {
                         "hookId": ins_id,
+                        "cb": CUI.registry[e_name].get("cb", _cui_cb_name),
                         "html": html_template,
                         "props": props,
                         "callbacks": cb_names,
@@ -253,7 +272,7 @@ def vc_manager_farm_script():
                         "allowOutsideClick": allow_outside_click
                     }
                     p_json = json.dumps(payload)
-                    evaluate_js(f"window.cUIData.renderCallable({json.dumps(p_json)})")
+                    evaluate_js(f"window.cUIData && window.cUIData.renderCallable({json.dumps(p_json)})")
 
                 setattr(Tab, e_name.lower(), c_method)
                 return cls
@@ -261,14 +280,11 @@ def vc_manager_farm_script():
             elif type == "element":
                 class CUIElementAtts:
                     def __init__(self, **kwargs):
-                        self._hook_id = f"__CUI__{e_name}__{id(self)}"
+                        CUI._shared["seq"] += 1
+                        self._hook_id = f"__CUI__{e_name}__{CUI._shared['seq']}"
                         CUI.instances[self._hook_id] = {"kwargs": kwargs, "type": "element"}
-                        if self._hook_id in CUI.state:
-                            kwargs['value'] = CUI.state[self._hook_id].get('value')
-                        if 'value' in kwargs:
-                            if self._hook_id not in CUI.state:
-                                CUI.state[self._hook_id] = {}
-                            CUI.state[self._hook_id]['value'] = kwargs.get('value')
+                        if "value" in kwargs:
+                            CUI.state[self._hook_id] = {"value": kwargs.get("value")}
 
                 CUIElementAtts.__name__ = e_name
                 setattr(UI, e_name, CUIElementAtts)
@@ -278,54 +294,59 @@ def vc_manager_farm_script():
     JS_CUI = """
     (function() {
         const PREFIX = '__CUI__';
+        const escapeHTML = function(val) {
+            return String(val == null ? '' : val)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        };
         const cui = window.cUIData = window.cUIData || {};
         cui.templates = cui.templates || {};
-        cui.version = 'vc-manager-browser-recovery-v4';
+        cui.version = 'vc-manager-browser-recovery-v5';
 
         const removeElement = function(element) {
             if (!element) return;
+            if (element._cuiEscHandler) {
+                document.removeEventListener('keydown', element._cuiEscHandler);
+                element._cuiEscHandler = null;
+            }
             if (typeof element.remove === 'function') element.remove();
             else if (element.parentNode) element.parentNode.removeChild(element);
         };
 
-        const processTemplate = function(template, props) {
+        const processTemplate = function(template, props, esc) {
             let result = template || '';
             Object.keys(props || {}).forEach(function(key) {
                 let value = props[key];
                 if (typeof value !== 'string' && typeof value !== 'number') {
                     value = JSON.stringify(value);
                 }
+                const rep = esc ? escapeHTML(value) : (value == null ? '' : String(value));
                 result = result.replace(
                     new RegExp('\\\\$\\\\{data\\\\.' + key + '\\\\}', 'g'),
-                    value == null ? '' : String(value)
+                    function() { return rep; }
                 );
             });
             return result;
         };
 
-        cui.invokeCallback = async function(hookId, callbackName, value) {
+        cui.invokeCallback = async function(cbFunc, hookId, callbackName, value) {
             for (let attempt = 0; attempt < 20; attempt += 1) {
                 const bridge = window.pywebview && window.pywebview.api;
                 if (bridge && typeof bridge.customCallback === 'function') {
-                    try {
-                        return await bridge.customCallback('_cui_cb', hookId, callbackName, value);
-                    } catch (error) {
-                        // The Python callback may already have completed before
-                        // the bridge reports a serialization error. Replaying a
-                        // state-changing callback can add the same account many
-                        // times, so only retry while the bridge is unavailable.
-                        throw error;
-                    }
+                    return await bridge.customCallback(cbFunc || '_cui_cb', hookId, callbackName, value);
                 }
                 await new Promise(function(resolve) { setTimeout(resolve, 100); });
             }
             throw new Error('Nighty callback bridge is not ready');
         };
 
-        const callbackHandler = function(hookId, callbackName) {
+        const callbackHandler = function(cbFunc, hookId, callbackName) {
             return `(async (element) => {
                 try {
-                    await window.cUIData.invokeCallback('${hookId}', '${callbackName}', element ? element.value : null);
+                    await window.cUIData.invokeCallback('${cbFunc || '_cui_cb'}', '${hookId}', '${callbackName}', element ? element.value : null);
                 } catch (error) {
                     console.error('CUI callback failed:', error);
                 }
@@ -346,18 +367,19 @@ def vc_manager_farm_script():
                 return;
             }
 
-            let finalHTML = processTemplate(payload.html, payload.props);
-            if (payload.create_js) payload.create_js = processTemplate(payload.create_js, payload.props);
-            if (payload.remove_js) payload.remove_js = processTemplate(payload.remove_js, payload.props);
+            const cbFunc = payload.cb || '_cui_cb';
+            let finalHTML = processTemplate(payload.html, payload.props, true);
+            if (payload.create_js) payload.create_js = processTemplate(payload.create_js, payload.props, false);
+            if (payload.remove_js) payload.remove_js = processTemplate(payload.remove_js, payload.props, false);
 
             (payload.callbacks || []).forEach(function(callbackName) {
                 const removeLogic = payload.remove_js
-                    ? `const el = document.getElementById('${payload.hookId}'); if (el) { ${payload.remove_js.replace(/element/g, 'el')}; setTimeout(() => { if (el.remove) el.remove(); else if (el.parentNode) el.parentNode.removeChild(el); }, 200); }`
-                    : `const el = document.getElementById('${payload.hookId}'); if (el) { if (el.remove) el.remove(); else if (el.parentNode) el.parentNode.removeChild(el); }`;
-                const handler = callbackHandler(payload.hookId, callbackName).replace('})(this)', `    ${removeLogic}\n})(this)`);
+                    ? `const el = document.getElementById('${payload.hookId}'); if (el) { if (el._cuiEscHandler) document.removeEventListener('keydown', el._cuiEscHandler); ${payload.remove_js.replace(/element/g, 'el')}; setTimeout(() => { if (el.remove) el.remove(); else if (el.parentNode) el.parentNode.removeChild(el); }, 200); }`
+                    : `const el = document.getElementById('${payload.hookId}'); if (el) { if (el._cuiEscHandler) document.removeEventListener('keydown', el._cuiEscHandler); if (el.remove) el.remove(); else if (el.parentNode) el.parentNode.removeChild(el); }`;
+                const handler = callbackHandler(cbFunc, payload.hookId, callbackName).replace('})(this)', `    ${removeLogic}\n})(this)`);
                 finalHTML = finalHTML.replace(
                     new RegExp('\\\\$\\\\{' + callbackName + '\\\\}', 'g'),
-                    handler
+                    function() { return handler; }
                 );
             });
 
@@ -391,6 +413,14 @@ def vc_manager_farm_script():
             }
 
             if (payload.allowOutsideClick) {
+                const dismissWrapper = function() {
+                    try {
+                        if (payload.remove_js) new Function('element', payload.remove_js)(wrapper);
+                    } catch (error) {
+                        console.error('CUI remove hook failed:', error);
+                    }
+                    setTimeout(function() { removeElement(wrapper); }, payload.remove_js ? 200 : 0);
+                };
                 let pressed = false;
                 wrapper.addEventListener('mousedown', function(event) {
                     pressed = event.target === wrapper;
@@ -400,14 +430,13 @@ def vc_manager_farm_script():
                         pressed = false;
                         return;
                     }
-                    try {
-                        if (payload.remove_js) new Function('element', payload.remove_js)(wrapper);
-                    } catch (error) {
-                        console.error('CUI remove hook failed:', error);
-                    }
-                    setTimeout(function() { removeElement(wrapper); }, payload.remove_js ? 200 : 0);
+                    dismissWrapper();
                     pressed = false;
                 });
+                wrapper._cuiEscHandler = function(event) {
+                    if (event.key === 'Escape') dismissWrapper();
+                };
+                document.addEventListener('keydown', wrapper._cuiEscHandler);
             }
         };
 
@@ -522,11 +551,12 @@ def vc_manager_farm_script():
 
             const template = cui.templates[data.type];
             if (!template) return false;
-            let finalHTML = processTemplate(template, data.props || {});
+            const cbFunc = data.cb || '_cui_cb';
+            let finalHTML = processTemplate(template, data.props || {}, true);
             (data.callbacks || []).forEach(function(callbackName) {
                 finalHTML = finalHTML.replace(
                     new RegExp('\\\\$\\\\{' + callbackName + '\\\\}', 'g'),
-                    callbackHandler(data.hook, callbackName)
+                    function() { return callbackHandler(cbFunc, data.hook, callbackName); }
                 );
             });
 
@@ -644,7 +674,7 @@ def vc_manager_farm_script():
         """Build one ordered payload so slower browsers cannot miss CUI templates."""
         scripts = [
             "(function(){if(!window.cUIData||"
-            "window.cUIData.version!=='vc-manager-browser-recovery-v4'){"
+            "window.cUIData.version!=='vc-manager-browser-recovery-v5'){"
             + JS_CUI
             + "}else{window.cUIData.installRecovery();}})();"
         ]
@@ -696,44 +726,61 @@ def vc_manager_farm_script():
         ins_data = CUI.instances.get(hook_id)
         if ins_data:
             try:
-                kwargs = ins_data['kwargs']
+                kwargs = ins_data["kwargs"]
                 cb_func = kwargs.get(func_name)
 
                 if cb_func:
+                    if value is not None:
+                        if hook_id not in CUI.state:
+                            CUI.state[hook_id] = {}
+                        CUI.state[hook_id]["value"] = value
+
+                    sig = inspect.signature(cb_func)
+                    params = list(sig.parameters.values())
+                    pos_params = [
+                        p for p in params
+                        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                    ]
+                    has_varargs = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params)
+                    req_pos = [p for p in pos_params if p.default is inspect.Parameter.empty]
+
                     if value is None:
-                        try:
+                        if len(req_pos) == 0:
                             return cb_func()
-                        except TypeError as e:
-                            err_msg = str(e)
-                            if any(phrase in err_msg for phrase in ["missing", "required", "positional", "takes exactly", "takes from"]):
-                                return cb_func(None)
-                            raise
+                        return cb_func(None)
                     else:
-                        try:
+                        if len(pos_params) > 0 or has_varargs:
                             return cb_func(str(value))
-                        except TypeError as e:
-                            err_msg = str(e)
-                            if any(phrase in err_msg for phrase in ["takes 0", "takes no", "0 positional", "takes exactly 0"]):
-                                return cb_func()
-                            raise
+                        return cb_func()
             except Exception as e:
                 print(f"CUI Error: Failed to execute cb '{func_name}', error: {e}", type_="ERROR")
                 return None
 
+    _cui_cb.__name__ = _cui_cb_name
+    CUI._shared["cbs"][_cui_cb_name] = _cui_cb
+
+    def _cui_cb_default(hook_id, func_name, value):
+        return _cui_cb(hook_id, func_name, value)
+
+    _cui_cb_default.__name__ = "_cui_cb"
+    CUI._shared["cbs"]["_cui_cb"] = _cui_cb_default
+
     def patch_ui_class(cls):
-        if not hasattr(cls, '_o_cuie'):
+        if not hasattr(cls, "_o_cuie"):
             cls._o_cuie = cls.create_ui_element
         def p_cuie(self, e_type, **kwargs):
             if hasattr(e_type, "__name__") and CUI.registry.get(e_type.__name__, {}).get("type") == "element":
+                reg_entry = CUI.registry[e_type.__name__]
                 instance = e_type(**kwargs)
                 ins_data = CUI.instances[instance._hook_id]
-                template_props = CUI.registry[e_type.__name__]['init_params']
-                ins_kwargs = ins_data['kwargs']
+                template_props = reg_entry["init_params"]
+                ins_kwargs = ins_data["kwargs"]
                 filtered_props = {k: v for k, v in ins_kwargs.items() if k in template_props and not callable(v)}
                 cb_names = [k for k, v in ins_kwargs.items() if k in template_props and callable(v)]
                 payload = {
                     "type": e_type.__name__,
                     "hook": instance._hook_id,
+                    "cb": reg_entry.get("cb", _cui_cb_name),
                     "props": filtered_props,
                     "callbacks": cb_names
                 }
@@ -746,16 +793,19 @@ def vc_manager_farm_script():
     patch_ui_class(Group)
     patch_ui_class(Card)
 
-    if not hasattr(Tab, '_o_render'):
+    if not hasattr(Tab, "_o_render"):
         Tab._o_render = Tab.render
     def p_render(self):
         self._o_render()
-        callback_store.register(_cui_cb)
+        for cb_fn in CUI._shared["cbs"].values():
+            callback_store.register(cb_fn)
         evaluate_js(build_cui_bootstrap_js(include_helpers=True))
     Tab.render = p_render
 
     def reeval():
         try:
+            for cb_fn in CUI._shared["cbs"].values():
+                callback_store.register(cb_fn)
             # Keep the bootstrap and templates in one browser evaluation. Mobile
             # tabs can process separate Socket.IO messages out of order while a
             # page is still mounting.
@@ -803,6 +853,12 @@ def vc_manager_farm_script():
                     else:
                         _orig_socketio_on(message)(_master_dispatcher)
 
+                if getattr(func, "_is_cui_con", False):
+                    socketio._event_registry[reg_key] = [
+                        h for h in socketio._event_registry[reg_key]
+                        if not getattr(h, "_is_cui_con", False)
+                    ]
+
                 if func not in socketio._event_registry[reg_key]:
                     socketio._event_registry[reg_key].append(func)
 
@@ -828,6 +884,7 @@ def vc_manager_farm_script():
         reeval()
 
     vc_manager_cui_connect._vc_manager_socket_handler = True
+    vc_manager_cui_connect._is_cui_con = True
 
     @cui_new(type="element")
     class PageMarker:
@@ -1516,7 +1573,7 @@ def vc_manager_farm_script():
                 row.tabIndex = 0;
                 row.setAttribute('role', 'button');
                 row.setAttribute('aria-label', `Open ${item.name || 'participant'} profile`);
-                row.style.cssText = 'display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:12px;align-items:center;min-height:86px;padding:10px 12px;border-bottom:1px solid rgba(255,255,255,.06);border-radius:8px;box-sizing:border-box;cursor:pointer;transition:background-color .16s ease,transform .16s ease;outline:none;';
+                row.style.cssText = 'display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:12px;align-items:center;flex:0 0 25%;height:25%;min-height:0;padding:8px 12px;border-bottom:1px solid rgba(255,255,255,.06);border-radius:8px;box-sizing:border-box;cursor:pointer;transition:background-color .16s ease,transform .16s ease;outline:none;';
                 row.addEventListener('mouseenter', () => { row.style.background = 'rgba(255,255,255,.055)'; });
                 row.addEventListener('mouseleave', () => { row.style.background = 'transparent'; });
                 row.addEventListener('focus', () => { row.style.background = 'rgba(255,255,255,.07)'; row.style.boxShadow = '0 0 0 2px rgba(88,101,242,.55) inset'; });
@@ -1543,7 +1600,7 @@ def vc_manager_farm_script():
                 identityText.style.cssText = 'display:flex;flex-direction:column;min-width:0;';
                 const name = document.createElement('span');
                 name.textContent = item.name || 'Unknown user';
-                name.style.cssText = 'font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+                name.style.cssText = 'font-size:14px;line-height:1.2;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
                 const id = document.createElement('span');
                 id.textContent = `ID: ${item.id || '-'}`;
                 id.style.cssText = 'font-size:9px;line-height:1.1;opacity:.58;overflow-wrap:anywhere;';
@@ -1552,7 +1609,7 @@ def vc_manager_farm_script():
 
                 const stateText = document.createElement('span');
                 stateText.textContent = item.voice_state || 'Active';
-                stateText.style.cssText = 'font-size:13px;font-weight:600;overflow-wrap:anywhere;';
+                stateText.style.cssText = 'font-size:13px;line-height:1.25;font-weight:600;overflow-wrap:anywhere;';
                 row.append(identity, stateText);
                 body.appendChild(row);
             });
@@ -2041,6 +2098,7 @@ def vc_manager_farm_script():
                 findCard('Follow & Timers');
             const commandCard =
                 findCard('Command & Alert Settings') ||
+                findCard('Quick Voice Presets') ||
                 findCard('Command Settings');
             const bottomRefCard = automationCard || commandCard;
             const multiTokenCard = findCard('Multi-Token Accounts');
@@ -2063,9 +2121,7 @@ def vc_manager_farm_script():
                 automationCard ? automationCard.getBoundingClientRect().bottom : 0,
                 commandCard ? commandCard.getBoundingClientRect().bottom : 0
             );
-            const multiTokenTop = multiTokenCard ? multiTokenCard.getBoundingClientRect().top : rowBottom + 16;
-            const targetBottom = Math.max(rowBottom, multiTokenTop - 16);
-            const targetHeight = Math.max(390, Math.round(targetBottom - participantTop));
+            const targetHeight = Math.max(260, Math.round(rowBottom - participantTop));
             participantCard.style.height = `${targetHeight}px`;
             participantCard.style.minHeight = `${targetHeight}px`;
             participantCard.style.maxHeight = `${targetHeight}px`;
@@ -2079,6 +2135,8 @@ def vc_manager_farm_script():
                 const rowsHost = pagerRoot.querySelector('[data-participant-rows]');
                 if (rowsHost) {
                     rowsHost.style.flex = '1 1 auto';
+                    rowsHost.style.minHeight = '0';
+                    rowsHost.style.overflowY = 'auto';
                 }
             }
         };
@@ -6521,6 +6579,10 @@ def vc_manager_farm_script():
                 }
                 if not save_data(data):
                     return await ctx.error("Nighty could not save the preset.")
+                try:
+                    refresh_preset_items(select_name=preset_name)
+                except (NameError, RuntimeError):
+                    pass
                 return await ctx.send_v2(
                     "Preset Saved",
                     f"Saved **{preset_name}** for {format_channel_name(current.name)} in **{current.guild.name}**.",
@@ -6531,6 +6593,10 @@ def vc_manager_farm_script():
                     return await ctx.error(f"Preset `{preset_name}` does not exist.")
                 presets.pop(preset_name, None)
                 save_data(data)
+                try:
+                    refresh_preset_items()
+                except (NameError, RuntimeError):
+                    pass
                 return await ctx.send_v2("Preset Deleted", f"Removed preset **{preset_name}**.")
 
             if action == "load":
@@ -6801,44 +6867,72 @@ def vc_manager_farm_script():
     ui_refs["follow_target_input"] = follow_target_input
     ui_refs["timer_slider"] = timer_slider
 
-    # Command Settings Card
+    # Command & Presets Card
     command_settings = get_slash_response_settings()
     command_settings_card = automation_settings_row.create_card(
         width="full", height="auto", vertical_align="start", gap=3
     )
-    command_settings_card.create_ui_element(
+    command_pager = CardPager(command_settings_card, max_height=220)
+    command_pager_page = command_pager.create_page()
+
+    command_page = command_pager_page.create_group(type="rows", gap=3, full_width=True)
+    command_page.create_ui_element(
         UI.Text, content="Command & Alert Settings", size="lg", weight="bold"
     )
-    command_ephemeral_toggle = command_settings_card.create_ui_element(
+    command_ephemeral_toggle = command_page.create_ui_element(
         UI.Toggle,
         label="Ephemeral Responses",
         checked=command_settings["ephemeral"],
     )
-    command_theme_toggle = command_settings_card.create_ui_element(
+    command_theme_toggle = command_page.create_ui_element(
         UI.Toggle,
         label="Nighty V2 Theme",
         checked=command_settings["use_theme"],
     )
-    command_detailed_toggle = command_settings_card.create_ui_element(
+    command_detailed_toggle = command_page.create_ui_element(
         UI.Toggle,
         label="Detailed Status",
         checked=command_settings["detailed_status"],
     )
-    activity_alerts_toggle = command_settings_card.create_ui_element(
+    activity_alerts_toggle = command_page.create_ui_element(
         UI.Toggle,
         label="Voice Activity Alerts",
         checked=False,
     )
-    command_settings_card.create_ui_element(
-        UI.Text,
-        content="Syncs with /vc settings and live channel toasts.",
-        size="sm",
+
+    presets_page = command_pager_page.create_group(type="rows", gap=2, full_width=True)
+    presets_page.create_ui_element(
+        UI.Text, content="Quick Voice Presets", size="lg", weight="bold"
     )
+    preset_select = presets_page.create_ui_element(
+        UI.Select,
+        label="Saved Preset",
+        items=[{"id": "none", "title": "No presets saved"}],
+        selected_items=["none"],
+        mode="single",
+        full_width=True,
+    )
+    preset_name_input = presets_page.create_ui_element(
+        UI.Input,
+        label="New Preset Name",
+        placeholder="e.g. AFK Farm",
+        full_width=True,
+    )
+    preset_btn_group = presets_page.create_group(type="columns", gap=2)
+    preset_load_btn = preset_btn_group.create_ui_element(UI.Button, label="Load", variant="solid", color="primary")
+    preset_save_btn = preset_btn_group.create_ui_element(UI.Button, label="Save Current", variant="bordered", color="default")
+    preset_delete_btn = preset_btn_group.create_ui_element(UI.Button, label="Delete", variant="bordered", color="danger")
+    command_pager.build()
 
     ui_refs["command_ephemeral_toggle"] = command_ephemeral_toggle
     ui_refs["command_theme_toggle"] = command_theme_toggle
     ui_refs["command_detailed_toggle"] = command_detailed_toggle
     ui_refs["activity_alerts_toggle"] = activity_alerts_toggle
+    ui_refs["preset_select"] = preset_select
+    ui_refs["preset_name_input"] = preset_name_input
+    ui_refs["preset_load_btn"] = preset_load_btn
+    ui_refs["preset_save_btn"] = preset_save_btn
+    ui_refs["preset_delete_btn"] = preset_delete_btn
 
     # 2. MULTI-TOKEN CONTAINER
     multi_token_container = tab.create_container(type="rows", width="full", height="auto", gap=4)
@@ -8186,6 +8280,103 @@ def vc_manager_farm_script():
     async def handle_command_detailed_toggle(checked):
         await update_command_setting("detailed_status", checked, "Detailed status")
 
+    def refresh_preset_items(select_name=None):
+        presets = load_data().get("presets", {})
+        if not presets:
+            ui_refs["preset_select"].items = [{"id": "none", "title": "No presets saved"}]
+            ui_refs["preset_select"].selected_items = ["none"]
+            return
+        items = []
+        for p_name, entry in presets.items():
+            ch_name = str(entry.get("channel_name") or "Channel")
+            items.append({"id": p_name, "title": f"{p_name} (#{ch_name})"})
+        ui_refs["preset_select"].items = items
+        valid_ids = {item["id"] for item in items}
+        current_sel = select_name or selected_item_id(ui_refs["preset_select"].selected_items)
+        if current_sel in valid_ids:
+            ui_refs["preset_select"].selected_items = [current_sel]
+        else:
+            ui_refs["preset_select"].selected_items = [items[0]["id"]]
+
+    async def handle_preset_save():
+        preset_save_btn.loading = True
+        try:
+            current = get_current_voice_channel()
+            if not current:
+                tab.toast("Not connected", "Join a voice channel through VC Manager first.", "ERROR")
+                return
+            p_name = str(ui_refs["preset_name_input"].value or "").strip()[:32]
+            if not p_name:
+                tab.toast("Name required", "Enter a preset name before saving.", "ERROR")
+                return
+            data = load_data()
+            data.setdefault("presets", {})[p_name] = {
+                "guild_id": str(current.guild.id),
+                "guild_name": str(current.guild.name),
+                "channel_id": str(current.id),
+                "channel_name": str(current.name),
+                "muted": bool(is_muted),
+                "deafened": bool(is_deafened),
+                "streaming": bool(is_streaming),
+                "camera_on": bool(is_camera_on),
+            }
+            if not save_data(data):
+                tab.toast("Preset not saved", "Nighty could not write the preset file.", "ERROR")
+                return
+            ui_refs["preset_name_input"].value = ""
+            refresh_preset_items(select_name=p_name)
+            tab.toast("Preset saved", f"Saved {p_name} for #{current.name}.", "SUCCESS")
+        finally:
+            preset_save_btn.loading = False
+
+    async def handle_preset_load():
+        nonlocal is_muted, is_deafened, is_streaming, is_camera_on
+        preset_load_btn.loading = True
+        try:
+            p_name = selected_item_id(ui_refs["preset_select"].selected_items)
+            if not p_name or p_name == "none":
+                tab.toast("No preset selected", "Save a preset first.", "ERROR")
+                return
+            entry = load_data().get("presets", {}).get(p_name)
+            if not entry:
+                refresh_preset_items()
+                tab.toast("Preset missing", f"Could not find {p_name}.", "ERROR")
+                return
+            is_muted = bool(entry.get("muted", False))
+            is_deafened = bool(entry.get("deafened", False))
+            is_streaming = bool(entry.get("streaming", False))
+            is_camera_on = bool(entry.get("camera_on", False))
+            if not await connect(entry["guild_id"], entry["channel_id"]):
+                tab.toast("Preset failed", f"Could not join #{entry.get('channel_name', 'channel')}.", "ERROR")
+                return
+            if is_streaming:
+                schedule_primary_stream_start(entry["guild_id"], entry["channel_id"])
+            await sync_voice_state(update_ui=True)
+            tab.toast("Preset loaded", f"Joined #{entry.get('channel_name', 'channel')} ({p_name}).", "SUCCESS")
+        finally:
+            preset_load_btn.loading = False
+
+    async def handle_preset_delete():
+        preset_delete_btn.loading = True
+        try:
+            p_name = selected_item_id(ui_refs["preset_select"].selected_items)
+            if not p_name or p_name == "none":
+                tab.toast("No preset selected", "Select a preset to delete.", "ERROR")
+                return
+            data = load_data()
+            presets = data.get("presets", {})
+            if p_name not in presets:
+                refresh_preset_items()
+                return
+            presets.pop(p_name, None)
+            if not save_data(data):
+                tab.toast("Delete failed", "Nighty could not update the preset file.", "ERROR")
+                return
+            refresh_preset_items()
+            tab.toast("Preset deleted", f"Removed {p_name}.", "SUCCESS")
+        finally:
+            preset_delete_btn.loading = False
+
     def handle_open_channel_info():
         cur = get_current_voice_channel()
         if not cur:
@@ -8193,8 +8384,8 @@ def vc_manager_farm_script():
             return
 
         tab.channelinfomodal(
-            channel_name=html_escape(str(cur.name)),
-            guild_name=html_escape(str(cur.guild.name)),
+            channel_name=str(cur.name),
+            guild_name=str(cur.guild.name),
             channel_id=str(cur.id),
             bitrate=f"{int((getattr(cur, 'bitrate', 64000) or 64000) / 1000)} kbps",
             user_limit=str(cur.user_limit) if (getattr(cur, 'user_limit', 0) or 0) > 0 else "Unlimited",
@@ -8579,7 +8770,7 @@ def vc_manager_farm_script():
                 tab.toast("Could not clear logs", "Nighty could not update the managed-account data file.", "ERROR")
 
         tab.sessionhistorymodal(
-            title=f"{html_escape(account_name)} Sessions",
+            title=f"{account_name} Sessions",
             sessions_json=json.dumps(json.dumps(sessions, ensure_ascii=False)),
             total_vc_time=format_duration(total_seconds),
             onClear=clear_token_sessions,
@@ -8885,6 +9076,9 @@ def vc_manager_farm_script():
     command_ephemeral_toggle.onChange = handle_command_ephemeral_toggle
     command_theme_toggle.onChange = handle_command_theme_toggle
     command_detailed_toggle.onChange = handle_command_detailed_toggle
+    preset_save_btn.onClick = handle_preset_save
+    preset_load_btn.onClick = handle_preset_load
+    preset_delete_btn.onClick = handle_preset_delete
     details_btn.onClick = handle_open_channel_info
     logs_btn.onClick = handle_open_history
     set_channel_status_btn.onClick = handle_set_channel_status
@@ -8939,6 +9133,7 @@ def vc_manager_farm_script():
     follow_toggle.checked = is_auto_follow
     follow_target_input.value = follow_target_id
     sync_command_settings_ui()
+    refresh_preset_items()
 
     saved_timer = timer_minutes(settings.get("auto_disconnect_minutes"))
     if saved_timer and is_actually_connected():
@@ -9108,6 +9303,7 @@ def vc_manager_farm_script():
     evaluate_js(VC_UI_JS)
     update_all_ui()
     automation_pager.build()
+    command_pager.build()
     update_token_table_rows()
     schedule_browser_ui_restore()
 
