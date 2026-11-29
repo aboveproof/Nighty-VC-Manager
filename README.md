@@ -4,7 +4,7 @@
 
 Voice controls, session tracking, automation, slash commands, and multi-account connections for Nighty.
 
-[![Version](https://img.shields.io/badge/version-4.6.0-5865F2?style=flat-square)](./VCManager.py)
+[![Version](https://img.shields.io/badge/version-4.7.0-5865F2?style=flat-square)](./VCManager.py)
 [![NightyScript](https://img.shields.io/badge/NightyScript-5.0-111827?style=flat-square)](https://github.com/aboveproof/nighty-docs)
 [![Python](https://img.shields.io/badge/Python-3.14-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)](https://github.com/aboveproof/Nighty-VC-Manager/blob/main/LICENSE)
@@ -54,22 +54,28 @@ The stream and camera controls update Discord voice-state flags. Actual media be
 
 ### Automation
 
-- Reconnect after an unexpected drop or Nighty restart when Auto-Reconnect is enabled
+- Reconnect the primary account with capped backoff after an unexpected drop or Nighty restart when Auto-Reconnect is enabled
+- Control managed-account gateway and voice recovery with the Alt Auto-Reconnect toggle
+- Lock the active channel so VC Manager snaps back if a moderator drags you out
 - Restore the saved screen-share setting after the voice join is confirmed
 - Leave when the managed account is alone
+- Show toast alerts when someone joins or leaves your active voice channel
 - Follow a user between voice channels by user ID
 - Disconnect timer from 0 to 120 minutes
+- Save and load named voice presets with `/vc preset`
 - Saved settings that survive script reloads
 
 ### Multi-account connections
 
-- Add secondary Discord accounts by token and label
+- Add secondary Discord accounts with masked token input, pre-save Discord verification, duplicate detection, and auto-filled labels
 - Give each account its own server and voice-channel destination
 - See the selected account's avatar beside its destination picker
 - Join or leave all managed accounts together
 - Set one bulk mute, deafen, stream, and camera state before joining all accounts
-- Join or leave one managed account directly from its table row
-- Restore saved voice destinations after recoverable gateway or network drops
+- Join, leave, or force-reconnect one managed account from its table row
+- Track live gateway ping (ms) and voice session uptime per account
+- Recover from gateway drops, heartbeat timeouts, and voice disconnects when Alt Auto-Reconnect is enabled
+- Use non-1000 close codes on Discord op 7 reconnects so sessions resume without dropping voice
 - Restart screen share four seconds after a managed account rejoins
 - Mirror the primary mute, deafen, stream, and camera controls to connected accounts
 - Override mute, deafen, stream, or camera for one account from its table row
@@ -150,13 +156,18 @@ The table uses `/vc`; substitute `/vcmanager` if Nighty reports that it reserves
 
 | Command | Arguments | Action |
 | --- | --- | --- |
-| `/vc join` | `channel` | Join by channel ID or part of a channel name. |
+| `/vc join` | `channel` | Join by channel ID or name with live autocomplete. |
 | `/vc load` | `channel_id` | Join with mute, deafen, stream, and camera enabled. |
 | `/vc leave` | None | Disconnect the managed voice session. |
 | `/vc mute` | `state: enable/disable` | Set microphone mute. |
 | `/vc deafen` | `state: enable/disable` | Set audio deafen. |
 | `/vc stream` | `state: enable/disable` | Set screen-share state. |
 | `/vc camera` | `state: enable/disable` | Set camera state. |
+| `/vc alts` | `action` | Check status, join all, leave all, or reconnect all managed accounts. |
+| `/vc lock` | `state: enable/disable` | Lock the managed channel to snap back if dragged out. |
+| `/vc follow` | `user_id` | Follow a user between voice channels, or pass `off` to stop. |
+| `/vc timer` | `minutes` | Set or clear the disconnect timer (0 to 120 minutes). |
+| `/vc preset` | `action`, `name` | List, save, load, or delete quick voice presets with autocomplete. |
 | `/vc list` | None | List users in the managed voice channel. |
 | `/vc history` | Optional `page` | Browse all tracked sessions with previous and next buttons. |
 | `/vc status` | None | Show the managed connection state. |

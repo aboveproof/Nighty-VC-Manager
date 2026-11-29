@@ -3,32 +3,37 @@
 # Voice controls, session data, and multi-token account management for Nighty
 
 @nightyScript(
-    name="VC Manager v4.6.0",
+    name="VC Manager v4.7.0",
     author="@rico, @snowy, @factz",
-    description="Manage voice connections, controls, reconnects, follow mode, timers, and session stats.",
-    usage="/vc <join|load|leave|mute|deafen|stream|camera|list|history|status|stats|settings|help>"
+    description="Manage voice connections, alt accounts, reconnects, anti-move, follow mode, timers, and stats.",
+    usage="/vc <join|load|leave|mute|deafen|stream|camera|alts|lock|follow|timer|preset|list|history|status|stats|settings|help>"
 )
 def vc_manager_farm_script():
     """
     VC MANAGER
     ----------
-    Discord voice-channel management, telemetry, automation, and optional
-    secondary-account gateway connections for Nighty.
+    Voice-channel controls, session history, automation, and multi-account
+    gateway connections for Nighty.
 
     SLASH COMMANDS:
-    /vc join <channel>      - Join a voice channel by ID or name
-    /vc load <channel_id>   - Join and enable mute, deafen, stream, and camera
-    /vc leave               - Leave the managed voice channel
-    /vc mute <state>        - Explicitly enable or disable microphone mute
-    /vc deafen <state>      - Explicitly enable or disable audio deafen
-    /vc stream <state>      - Explicitly enable or disable screen share
-    /vc camera <state>      - Explicitly enable or disable camera video
-    /vc list                - List current participants
-    /vc history [page]      - Browse saved sessions with buttons
-    /vc status              - Show the managed connection state
-    /vc stats               - Show tracked voice usage statistics
-    /vc settings            - View or update slash-response settings
-    /vc help                - Show the command overview
+    /vc join <channel>        - Join a voice channel by ID or name (with autocomplete)
+    /vc load <channel_id>     - Join with mute, deafen, stream, and camera enabled
+    /vc leave                 - Leave the managed voice channel
+    /vc mute <state>          - Enable or disable microphone mute
+    /vc deafen <state>        - Enable or disable audio deafen
+    /vc stream <state>        - Enable or disable screen share
+    /vc camera <state>        - Enable or disable camera video
+    /vc alts <action>         - View, join, leave, or reconnect managed alt accounts
+    /vc lock <state>          - Enable or disable channel lock (anti-move)
+    /vc follow [user_id]      - Follow a user between voice channels, or disable follow
+    /vc timer <minutes>       - Set or clear the disconnect timer (0-120 minutes)
+    /vc preset <action>       - Save, load, list, or delete quick voice presets
+    /vc list                  - List current channel participants
+    /vc history [page]        - Browse saved sessions with buttons
+    /vc status                - Show the managed connection state
+    /vc stats                 - Show tracked voice usage statistics
+    /vc settings              - View or update slash-response settings
+    /vc help                  - Show the command list
 
     DEPENDENCIES:
     - aiohttp (normally bundled with Nighty; install with: pip install aiohttp)
@@ -36,27 +41,19 @@ def vc_manager_farm_script():
 
     NOTES:
     - Slash responses use Discord Components V2 and the active Nighty V2 theme.
-      A plain-text response is used only when Discord rejects a V2 response.
-    - Slash controls are restricted to the Nighty account owner.
-    - VC Manager tracks only voice sessions opened through this script. Joining
-      a call normally in Discord or Nighty does not change the manager panel.
-    - One Discord account can have only one voice state per server. Use a
-      secondary managed account when two simultaneous calls are in one server.
-    - Secondary Discord user tokens are stored locally in the Nighty scripts
-      JSON directory. Keep that directory private.
-    - Each managed account can save its own server and channel. Recoverable
-      gateway drops restore that destination until Leave is pressed.
-    - Managed-account session logs are stored per account. Bulk controls can
-      join saved destinations and apply one voice state to all connected accounts.
-    - The script checks the public project repository for a newer version and
-      shows an in-app notice when an update is available.
-    - The CUI compatibility layer is initialized inside this function as
-      required by the upstream CUI project.
+    - Slash controls accept commands from the Nighty account owner only.
+    - VC Manager tracks voice sessions opened through this script. Normal Discord
+      calls do not change the manager panel.
+    - Secondary tokens stay in Nighty's local scripts JSON directory. Keep that
+      directory private.
+    - Alt Auto-Reconnect controls whether managed accounts recover from gateway
+      drops, heartbeat timeouts, and voice disconnects.
     """
 
     # Keep imports inside the Nighty entry point. Nighty gives scripts separate
     # global and local namespaces, which can hide module imports from callbacks.
     import asyncio
+    import copy
     import functools
     import inspect
     import json
@@ -74,16 +71,23 @@ def vc_manager_farm_script():
     from typing import Literal
     from urllib.parse import quote, urlparse
 
-    import aiohttp
+    try:
+        import aiohttp
+    except ImportError:
+        print(
+            "[VC Manager] This script requires aiohttp with Python 3.14 support. Install it with: pip install aiohttp",
+            type_="ERROR",
+        )
+        return
 
-    SCRIPT_VERSION = "4.6.0"
+    SCRIPT_VERSION = "4.7.0"
     PROJECT_URL = "https://github.com/aboveproof/Nighty-VC-Manager"
     VERSION_SOURCE_URL = (
         "https://raw.githubusercontent.com/aboveproof/Nighty-VC-Manager/main/VCManager.py"
     )
 
-    # Nighty replaces scripts in the same Python process. Cancel tasks from the
-    # previous VC Manager load so old timers and gateway loops stop updating it.
+    # Nighty replaces scripts in the same Python process. Mark the previous load
+    # closed and cancel its tasks so old timers and gateway loops stop immediately.
     runtime_key = "_vc_manager_runtime"
     previous_runtime = getattr(bot, runtime_key, None)
     previous_token_clients = []
@@ -92,6 +96,7 @@ def vc_manager_farm_script():
     previous_connection_start_time = None
     previous_participant_sessions = {}
     if isinstance(previous_runtime, dict):
+        previous_runtime["closed"] = True
         previous_clients_by_id = previous_runtime.get("token_clients", {})
         if isinstance(previous_clients_by_id, dict):
             previous_token_clients = list(previous_clients_by_id.values())
@@ -156,6 +161,7 @@ def vc_manager_farm_script():
                         print(f"[VC Manager] Could not remove legacy {event_name} listener: {e}", type_="ERROR")
 
     runtime_state = {
+        "closed": False,
         "tasks": set(),
         "token_clients": {},
         "managed_target": previous_managed_target,
@@ -989,12 +995,19 @@ def vc_manager_farm_script():
                     .vc-token-account-submit:focus-visible { outline:2px solid rgba(126,192,240,.9); outline-offset:2px; }
                     .vc-token-account-submit:disabled { cursor:wait; opacity:.68; }
                     .vc-token-account-error { display:none; margin-top:8px; color:#f38ba8; font-size:12px; line-height:1.4; }
+                    .vc-token-input-wrap { display:flex; align-items:center; gap:8px; width:100%; }
+                    .vc-token-input-wrap input { flex:1 1 auto; }
+                    .vc-token-eye { min-height:48px; min-width:56px; padding:0 10px; border:1px solid rgba(255,255,255,.16); border-radius:9px; background:rgba(255,255,255,.06); color:inherit; font:inherit; font-size:12px; font-weight:600; cursor:pointer; flex:0 0 auto; }
+                    .vc-token-eye:hover { background:rgba(255,255,255,.12); }
                     @media (max-width:640px) { .vc-token-account-form { min-height:0; } .vc-token-account-actions { margin-top:4px; } .vc-token-account-submit { min-height:44px; } }
                 </style>
                 <div id="${data.form_id}" class="vc-token-account-form" data-vc-token-form>
                     <label>
                         <span>User Token</span>
-                        <input data-vc-token-input type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Paste Discord token..." />
+                        <div class="vc-token-input-wrap">
+                            <input data-vc-token-input type="password" autocomplete="new-password" autocapitalize="none" spellcheck="false" placeholder="Paste Discord token..." />
+                            <button type="button" class="vc-token-eye" onclick="var i=this.previousElementSibling;if(i){i.type=i.type==='password'?'text':'password';this.textContent=i.type==='password'?'Show':'Hide';}">Show</button>
+                        </div>
                     </label>
                     <label>
                         <span>Account Label</span>
@@ -1669,6 +1682,19 @@ def vc_manager_farm_script():
                 statusLabel.textContent = item.status || 'Idle';
                 statusLabel.style.cssText = 'font-size:13px;font-weight:600;';
                 status.appendChild(statusLabel);
+                const metaParts = [];
+                if (typeof item.ping_ms === 'number' && item.ping_ms >= 0) {
+                    metaParts.push(`${item.ping_ms}ms`);
+                }
+                if (item.uptime) {
+                    metaParts.push(item.uptime);
+                }
+                if (metaParts.length > 0) {
+                    const statusMeta = document.createElement('span');
+                    statusMeta.textContent = metaParts.join(' · ');
+                    statusMeta.style.cssText = 'font-size:10px;line-height:1.2;opacity:.64;';
+                    status.appendChild(statusMeta);
+                }
                 if (item.error) {
                     const statusError = document.createElement('span');
                     statusError.textContent = item.error;
@@ -1758,6 +1784,15 @@ def vc_manager_farm_script():
                     tokenMenu.style.display = 'none';
                     this.action(pagerId, item.id, 'remove');
                 };
+                const reconnectTokenButton = document.createElement('button');
+                reconnectTokenButton.type = 'button';
+                reconnectTokenButton.textContent = 'Reconnect';
+                reconnectTokenButton.style.cssText = 'width:100%;border:0;background:transparent;border-radius:6px;padding:8px 10px;text-align:left;font-size:12px;font-weight:600;cursor:pointer;';
+                reconnectTokenButton.onclick = event => {
+                    event.stopPropagation();
+                    tokenMenu.style.display = 'none';
+                    this.action(pagerId, item.id, 'reconnect');
+                };
                 const copyTokenButton = document.createElement('button');
                 copyTokenButton.type = 'button';
                 copyTokenButton.textContent = 'Copy Token';
@@ -1768,7 +1803,7 @@ def vc_manager_farm_script():
                     this.action(pagerId, item.id, 'copy-token');
                 };
                 tokenMenu.onclick = event => event.stopPropagation();
-                tokenMenu.append(copyTokenButton, removeTokenButton);
+                tokenMenu.append(reconnectTokenButton, copyTokenButton, removeTokenButton);
                 menuButton.onclick = event => {
                     event.stopPropagation();
                     const shouldOpen = tokenMenu.style.display === 'none';
@@ -2000,9 +2035,16 @@ def vc_manager_farm_script():
                 return title ? (title.closest('.card') || title.parentElement) : null;
             };
             const participantCard = findCard('Channel Participants');
-            const automationCard = findCard('Automation & Timers');
+            const automationCard =
+                findCard('Automation & Protection') ||
+                findCard('Automation & Timers') ||
+                findCard('Follow & Timers');
+            const commandCard =
+                findCard('Command & Alert Settings') ||
+                findCard('Command Settings');
+            const bottomRefCard = automationCard || commandCard;
             const multiTokenCard = findCard('Multi-Token Accounts');
-            if (!participantCard || !automationCard) return;
+            if (!participantCard || !bottomRefCard) return;
             participantCard.style.position = 'relative';
 
             if (window.innerWidth < 900) {
@@ -2017,14 +2059,28 @@ def vc_manager_farm_script():
             participantCard.style.minHeight = '';
             participantCard.style.maxHeight = '';
             const participantTop = participantCard.getBoundingClientRect().top;
-            const automationBottom = automationCard.getBoundingClientRect().bottom;
-            const multiTokenTop = multiTokenCard ? multiTokenCard.getBoundingClientRect().top : automationBottom + 16;
-            const targetBottom = Math.max(automationBottom, multiTokenTop - 16);
+            const rowBottom = Math.max(
+                automationCard ? automationCard.getBoundingClientRect().bottom : 0,
+                commandCard ? commandCard.getBoundingClientRect().bottom : 0
+            );
+            const multiTokenTop = multiTokenCard ? multiTokenCard.getBoundingClientRect().top : rowBottom + 16;
+            const targetBottom = Math.max(rowBottom, multiTokenTop - 16);
             const targetHeight = Math.max(390, Math.round(targetBottom - participantTop));
             participantCard.style.height = `${targetHeight}px`;
             participantCard.style.minHeight = `${targetHeight}px`;
             participantCard.style.maxHeight = `${targetHeight}px`;
             participantCard.style.overflow = 'hidden';
+            const pagerRoot = participantCard.querySelector('.vc-participant-pager');
+            if (pagerRoot) {
+                pagerRoot.style.flex = '1 1 auto';
+                pagerRoot.style.display = 'flex';
+                pagerRoot.style.flexDirection = 'column';
+                pagerRoot.style.minHeight = '0';
+                const rowsHost = pagerRoot.querySelector('[data-participant-rows]');
+                if (rowsHost) {
+                    rowsHost.style.flex = '1 1 auto';
+                }
+            }
         };
 
         window.styleParticipantIds = function() {
@@ -2510,13 +2566,17 @@ def vc_manager_farm_script():
         file_lock = threading.RLock()
         bot._vc_manager_file_lock = file_lock
 
+    _data_cache = None
+    _tokens_cache = None
+
     def fresh_data():
         return {
-            "version": 3,
+            "version": 4,
             "total_vc_time_seconds": 0.0,
             "sessions": [],
             "participant_history": {},
             "reconnect_channel": None,
+            "presets": {},
             "settings": {
                 "auto_disconnect_minutes": None,
                 "leave_when_alone": False,
@@ -2525,6 +2585,9 @@ def vc_manager_farm_script():
                 "streaming": False,
                 "camera_on": False,
                 "auto_reconnect": False,
+                "alt_auto_reconnect": True,
+                "lock_channel": False,
+                "activity_alerts": False,
                 "auto_follow": False,
                 "follow_target_id": "",
                 "slash_responses": {
@@ -2534,6 +2597,37 @@ def vc_manager_farm_script():
                 }
             }
         }
+
+    def sanitize_log_text(value):
+        """Redact any known primary or managed Discord token before printing."""
+        text = str(value or "")
+        if not text:
+            return text
+        secrets = []
+        try:
+            primary = get_primary_account_token()
+            if primary and len(primary) >= 16:
+                secrets.append(primary)
+        except Exception:
+            pass
+        try:
+            for client in list(token_clients.values()):
+                tok = getattr(client, "token", "")
+                if tok and len(tok) >= 16:
+                    secrets.append(tok)
+        except Exception:
+            pass
+        for secret in secrets:
+            if secret in text:
+                text = text.replace(secret, "[REDACTED_TOKEN]")
+        return text
+
+    def clean_token_input(raw_value):
+        """Strip quotes, whitespace, and zero-width characters from a pasted token."""
+        text = str(raw_value or "")
+        text = re.sub(r"[\u200b-\u200f\u202a-\u202e\ufeff]", "", text)
+        text = text.strip().strip('"').strip("'").strip()
+        return text
 
     def backup_broken_file(path):
         """Preserve an unreadable JSON file once per script generation."""
@@ -2556,44 +2650,58 @@ def vc_manager_farm_script():
             print(f"[VC Manager] Could not back up broken file {path.name}: {backup_error}", type_="ERROR")
             return None
 
-    def load_data():
-        try:
-            if VC_DATA_PATH.exists():
-                with open(VC_DATA_PATH, 'r', encoding='utf-8') as f:
-                    data = json.load(f)
-                    if not isinstance(data, dict):
-                        raise ValueError("VC data root must be an object")
-                    base = fresh_data()
-                    total_seconds = float(data.get("total_vc_time_seconds", 0.0))
-                    base["total_vc_time_seconds"] = total_seconds if math.isfinite(total_seconds) and total_seconds >= 0 else 0.0
-                    sessions = data.get("sessions", [])
-                    base["sessions"] = [item for item in sessions if isinstance(item, dict)] if isinstance(sessions, list) else []
-                    participant_history = data.get("participant_history", {})
-                    if isinstance(participant_history, dict):
-                        base["participant_history"] = {
-                            str(user_id): entry
-                            for user_id, entry in participant_history.items()
-                            if isinstance(entry, dict)
-                        }
-                    saved_channel = data.get("reconnect_channel")
-                    if isinstance(saved_channel, dict) and str(saved_channel.get("guild_id", "")).isdigit() and str(saved_channel.get("channel_id", "")).isdigit():
-                        base["reconnect_channel"] = {
-                            "guild_id": str(saved_channel["guild_id"]),
-                            "channel_id": str(saved_channel["channel_id"]),
-                            "channel_name": str(saved_channel.get("channel_name") or "Voice Channel"),
-                        }
-                    if isinstance(data.get("settings"), dict):
-                        stored_settings = dict(data["settings"])
-                        stored_slash = stored_settings.pop("slash_responses", None)
-                        base["settings"].update(stored_settings)
-                        if isinstance(stored_slash, dict):
-                            base["settings"]["slash_responses"].update(stored_slash)
-                    return base
-            return fresh_data()
-        except Exception as e:
-            print(f"[VC Manager] Error loading data: {e}", type_="ERROR")
-            backup_broken_file(VC_DATA_PATH)
-            return fresh_data()
+    def load_data(force=False):
+        nonlocal _data_cache
+        with file_lock:
+            if not force and isinstance(_data_cache, dict):
+                return copy.deepcopy(_data_cache)
+            try:
+                if VC_DATA_PATH.exists():
+                    with open(VC_DATA_PATH, 'r', encoding='utf-8') as f:
+                        data = json.load(f)
+                        if not isinstance(data, dict):
+                            raise ValueError("VC data root must be an object")
+                        base = fresh_data()
+                        total_seconds = float(data.get("total_vc_time_seconds", 0.0))
+                        base["total_vc_time_seconds"] = total_seconds if math.isfinite(total_seconds) and total_seconds >= 0 else 0.0
+                        sessions = data.get("sessions", [])
+                        base["sessions"] = [item for item in sessions if isinstance(item, dict)] if isinstance(sessions, list) else []
+                        participant_history = data.get("participant_history", {})
+                        if isinstance(participant_history, dict):
+                            base["participant_history"] = {
+                                str(user_id): entry
+                                for user_id, entry in participant_history.items()
+                                if isinstance(entry, dict)
+                            }
+                        presets = data.get("presets", {})
+                        if isinstance(presets, dict):
+                            base["presets"] = {
+                                str(name).strip(): dict(entry)
+                                for name, entry in presets.items()
+                                if str(name).strip() and isinstance(entry, dict)
+                            }
+                        saved_channel = data.get("reconnect_channel")
+                        if isinstance(saved_channel, dict) and str(saved_channel.get("guild_id", "")).isdigit() and str(saved_channel.get("channel_id", "")).isdigit():
+                            base["reconnect_channel"] = {
+                                "guild_id": str(saved_channel["guild_id"]),
+                                "channel_id": str(saved_channel["channel_id"]),
+                                "channel_name": str(saved_channel.get("channel_name") or "Voice Channel"),
+                            }
+                        if isinstance(data.get("settings"), dict):
+                            stored_settings = dict(data["settings"])
+                            stored_slash = stored_settings.pop("slash_responses", None)
+                            base["settings"].update(stored_settings)
+                            if isinstance(stored_slash, dict):
+                                base["settings"]["slash_responses"].update(stored_slash)
+                        _data_cache = base
+                        return copy.deepcopy(base)
+                base = fresh_data()
+                _data_cache = base
+                return copy.deepcopy(base)
+            except Exception as e:
+                print(f"[VC Manager] Error loading data: {e}", type_="ERROR")
+                backup_broken_file(VC_DATA_PATH)
+                return fresh_data()
 
     def open_json_for_write(path, exclusive=False):
         if os.name != "posix":
@@ -2660,31 +2768,48 @@ def vc_manager_farm_script():
                     pass
 
     def save_data(data):
-        return write_json_file(VC_DATA_PATH, data, "VC data")
+        nonlocal _data_cache
+        with file_lock:
+            ok = write_json_file(VC_DATA_PATH, data, "VC data")
+            if ok:
+                _data_cache = copy.deepcopy(data)
+            return ok
 
-    def load_tokens():
-        try:
-            if TOKENS_DATA_PATH.exists():
-                with open(TOKENS_DATA_PATH, 'r', encoding='utf-8') as f:
-                    data = json.load(f)
-                    if not isinstance(data, dict) or not isinstance(data.get("tokens", []), list):
-                        raise ValueError("Token data must contain a tokens list")
-                    return data
-            return {"tokens": []}
-        except Exception as e:
-            print(f"[VC Manager] Error loading tokens: {e}", type_="ERROR")
-            backup_path = backup_broken_file(TOKENS_DATA_PATH)
-            backup_note = f" A backup was saved as {backup_path.name}." if backup_path else ""
-            return {
-                "tokens": [],
-                "_load_error": (
-                    f"VC Manager could not read {TOKENS_DATA_PATH.name}. The file may contain broken JSON or Nighty may not have file access. "
-                    f"Fix or rename the file, then reload the script. VC Manager left the file untouched.{backup_note}"
-                )
-            }
+    def load_tokens(force=False):
+        nonlocal _tokens_cache
+        with file_lock:
+            if not force and isinstance(_tokens_cache, dict) and not _tokens_cache.get("_load_error"):
+                return copy.deepcopy(_tokens_cache)
+            try:
+                if TOKENS_DATA_PATH.exists():
+                    with open(TOKENS_DATA_PATH, 'r', encoding='utf-8') as f:
+                        data = json.load(f)
+                        if not isinstance(data, dict) or not isinstance(data.get("tokens", []), list):
+                            raise ValueError("Token data must contain a tokens list")
+                        _tokens_cache = data
+                        return copy.deepcopy(data)
+                data = {"tokens": []}
+                _tokens_cache = data
+                return copy.deepcopy(data)
+            except Exception as e:
+                print(f"[VC Manager] Error loading tokens: {e}", type_="ERROR")
+                backup_path = backup_broken_file(TOKENS_DATA_PATH)
+                backup_note = f" A backup was saved as {backup_path.name}." if backup_path else ""
+                return {
+                    "tokens": [],
+                    "_load_error": (
+                        f"VC Manager could not read {TOKENS_DATA_PATH.name}. The file may contain broken JSON or Nighty may not have file access. "
+                        f"Fix or rename the file, then reload the script. VC Manager left the file untouched.{backup_note}"
+                    )
+                }
 
     def save_tokens(data):
-        return write_json_file(TOKENS_DATA_PATH, data, "tokens")
+        nonlocal _tokens_cache
+        with file_lock:
+            ok = write_json_file(TOKENS_DATA_PATH, data, "tokens")
+            if ok:
+                _tokens_cache = copy.deepcopy(data)
+            return ok
 
     def update_saved_token(token_id, **changes):
         """Update one saved account without exposing its token in logs."""
@@ -2742,9 +2867,14 @@ def vc_manager_farm_script():
     is_streaming = False
     is_camera_on = False
     is_auto_reconnect = False
+    is_alt_auto_reconnect = True
+    is_lock_channel = False
+    is_activity_alerts = False
     is_auto_follow = False
     follow_target_id = ""
     is_leave_when_alone = False
+    _primary_stream_pending_until = 0.0
+    _last_anti_move_at = 0.0
     selected_server_id = None
     selected_channel_id = None
     selected_token_id = None
@@ -2882,7 +3012,14 @@ def vc_manager_farm_script():
     async def retire_previous_client(previous_client):
         try:
             previous_client._closing = True
-            for task_name in ("heartbeat_task", "listener_task", "reconnect_task", "watchdog_task"):
+            for task_name in (
+                "heartbeat_task",
+                "listener_task",
+                "reconnect_task",
+                "watchdog_task",
+                "_restore_task",
+                "_stream_start_task",
+            ):
                 task = getattr(previous_client, task_name, None)
                 if task and hasattr(task, "done") and not task.done():
                     task.cancel()
@@ -2893,13 +3030,13 @@ def vc_manager_farm_script():
             if previous_session and not previous_session.closed:
                 await previous_session.close()
         except Exception as error:
-            print(f"[VC Manager] Could not retire an old account transport: {error}", type_="ERROR")
+            print(f"[VC Manager] Could not retire an old account transport: {sanitize_log_text(error)}", type_="ERROR")
 
     for previous_client in previous_token_clients:
         try:
             safe_create_task(retire_previous_client(previous_client))
         except Exception as e:
-            print(f"[VC Manager] Could not close a stale token client: {e}", type_="ERROR")
+            print(f"[VC Manager] Could not close a stale token client: {sanitize_log_text(e)}", type_="ERROR")
 
     # ==================== MULTI-TOKEN CLIENT ====================
 
@@ -2907,16 +3044,43 @@ def vc_manager_farm_script():
     gateway_last_start = 0.0
 
     async def wait_for_gateway_start_slot():
-        """Space IDENTIFY sessions so several saved accounts do not connect at once."""
+        """Space IDENTIFY sessions without holding the lock across network handshakes."""
         nonlocal gateway_start_lock, gateway_last_start
         if gateway_start_lock is None:
             gateway_start_lock = asyncio.Lock()
-        await gateway_start_lock.acquire()
-        delay = 5.25 - (time.monotonic() - gateway_last_start)
-        if delay > 0:
-            await asyncio.sleep(delay)
-        gateway_last_start = time.monotonic()
-        return gateway_start_lock
+        async with gateway_start_lock:
+            delay = 5.25 - (time.monotonic() - gateway_last_start)
+            if delay > 0:
+                await asyncio.sleep(delay)
+            gateway_last_start = time.monotonic()
+
+    async def verify_discord_token(token_value):
+        """Verify a Discord token via REST before saving or opening a gateway."""
+        headers = {"Authorization": token_value}
+        timeout = aiohttp.ClientTimeout(total=12)
+        try:
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.get("https://discord.com/api/v10/users/@me", headers=headers) as response:
+                    try:
+                        payload = await response.json(content_type=None)
+                    except Exception:
+                        payload = None
+                    if response.status == 200 and isinstance(payload, dict) and payload.get("id"):
+                        return True, payload, ""
+                    if response.status == 401:
+                        return False, None, (
+                            "Discord rejected this token. Check that you copied the full user token with no extra characters."
+                        )
+                    if response.status == 403:
+                        return False, None, GatewayVoiceClient._api_error_message(403, payload, "verify this account")
+                    if response.status == 429:
+                        return False, None, "Discord rate-limited token verification. Wait a minute and try again."
+                    return False, None, GatewayVoiceClient._api_error_message(response.status, payload, "verify this account")
+        except asyncio.TimeoutError:
+            return False, None, "Discord did not answer the token check. Check your connection and try again."
+        except Exception as error:
+            print(f"[VC Manager] Token verification failed: {sanitize_log_text(error)}", type_="ERROR")
+            return False, None, "Could not reach Discord to verify this token. Check your connection, VPN, or firewall."
 
     class GatewayVoiceClient:
         def __init__(self, token, name="Token", record_id=None):
@@ -2950,6 +3114,10 @@ def vc_manager_farm_script():
             self._authenticated_generation = 0
             self._gateway_ready = asyncio.Event()
             self._heartbeat_acknowledged = True
+            self._heartbeat_interval_s = 41.25
+            self._last_heartbeat_sent_at = 0.0
+            self._last_heartbeat_ack_at = 0.0
+            self.latency_ms = None
             self._restore_task = None
             self._stream_start_task = None
             self._stream_start_target = None
@@ -2970,6 +3138,32 @@ def vc_manager_farm_script():
             self.channel_cache = {}
             self.status = "Starting"
             self.last_error = ""
+
+        def _can_auto_reconnect(self):
+            return (
+                bool(is_alt_auto_reconnect)
+                and not self._closing
+                and not self._terminal_failure
+                and not runtime_state.get("closed", False)
+            )
+
+        async def force_reconnect(self):
+            """Force a fresh gateway connection, preserving any active voice target."""
+            self._terminal_failure = False
+            self._reconnect_attempts = 0
+            self._clear_gateway_session()
+            if self.reconnect_task and not self.reconnect_task.done():
+                self.reconnect_task.cancel()
+            self.reconnect_task = None
+            old_ws = self.ws
+            if old_ws and not old_ws.closed:
+                try:
+                    await old_ws.close(code=4000, message=b"Manual reconnect")
+                except Exception:
+                    pass
+            if self.ws is old_ws:
+                self.ws = None
+            return await self.start_gateway()
 
         def _voice_target_names(self, guild_id, channel_id):
             guild_name = str(guild_id or "Server")
@@ -3397,7 +3591,7 @@ def vc_manager_farm_script():
                 return False
 
         def _schedule_voice_restore(self, initial_delay=0):
-            if self._closing or self._terminal_failure or not self.desired_channel_id:
+            if not self._can_auto_reconnect() or not self.desired_channel_id:
                 return None
             existing = self._restore_task
             if existing and not existing.done():
@@ -3408,33 +3602,37 @@ def vc_manager_farm_script():
                 wait_seconds = max(float(initial_delay or 0), 0.0)
                 attempts = 0
                 while (
-                    not self._closing
-                    and not self._terminal_failure
+                    self._can_auto_reconnect()
                     and self.desired_channel_id == expected_channel
                 ):
                     if wait_seconds:
                         await asyncio.sleep(wait_seconds)
+                    if not self._can_auto_reconnect() or self.desired_channel_id != expected_channel:
+                        return
                     if self.is_in_vc and self.current_channel_id == expected_channel:
+                        return
+                    if not self._gateway_transport_alive():
+                        self._schedule_reconnect(0)
                         return
                     await self._restore_desired_voice()
                     for _ in range(25):
                         if self.is_in_vc and self.current_channel_id == expected_channel:
                             return
-                        if self._closing or self.desired_channel_id != expected_channel:
+                        if not self._can_auto_reconnect() or self.desired_channel_id != expected_channel:
                             return
                         await asyncio.sleep(0.2)
                     attempts += 1
-                    wait_seconds = min(15 * (2 ** min(attempts, 4)), 300)
+                    wait_seconds = min(5 * (2 ** min(attempts - 1, 4)), 120)
                     self._set_status(
                         "Voice reconnecting",
-                        f"Discord has not restored this account yet. VC Manager will try again in {wait_seconds} seconds unless you press Leave.",
+                        f"Retrying voice join in {wait_seconds}s unless you press Leave.",
                     )
 
             self._restore_task = safe_create_task(restore_until_connected())
             return self._restore_task
 
         def _schedule_reconnect(self, delay=None):
-            if self._closing or self._terminal_failure:
+            if not self._can_auto_reconnect():
                 return None
             existing = self.reconnect_task
             if existing and not existing.done():
@@ -3442,16 +3640,16 @@ def vc_manager_farm_script():
 
             async def reconnect_until_open():
                 next_delay = max(float(delay or 0), 0.0)
-                while not self._closing and not self._terminal_failure:
+                while self._can_auto_reconnect():
                     if next_delay:
                         await asyncio.sleep(next_delay)
-                    if self._closing or self._terminal_failure:
+                    if not self._can_auto_reconnect():
                         return
                     if await self.start_gateway():
                         return
                     self._reconnect_attempts += 1
-                    base_delay = min(5 * (2 ** min(self._reconnect_attempts - 1, 5)), 300)
-                    next_delay = base_delay + random.uniform(0.0, min(5.0, base_delay * 0.15))
+                    base_delay = min(3 * (2 ** min(self._reconnect_attempts - 1, 5)), 180)
+                    next_delay = base_delay + random.uniform(0.0, min(4.0, base_delay * 0.15))
 
             self.reconnect_task = safe_create_task(reconnect_until_open())
             return self.reconnect_task
@@ -3462,19 +3660,44 @@ def vc_manager_farm_script():
                 return existing
 
             async def gateway_watchdog():
-                while not self._closing and not self._terminal_failure:
-                    await asyncio.sleep(20)
-                    if self._closing or self._terminal_failure:
+                while not self._closing and not self._terminal_failure and not runtime_state.get("closed", False):
+                    await asyncio.sleep(15)
+                    if self._closing or self._terminal_failure or runtime_state.get("closed", False):
                         return
+
+                    if not self._can_auto_reconnect():
+                        continue
+
+                    # Detect zombie sockets where a heartbeat went unacknowledged too long
+                    if (
+                        self._gateway_transport_alive()
+                        and not self._heartbeat_acknowledged
+                        and self._last_heartbeat_sent_at > 0
+                        and (time.monotonic() - self._last_heartbeat_sent_at) > max(self._heartbeat_interval_s * 1.75, 45.0)
+                    ):
+                        zombie_ws = self.ws
+                        self._set_status(
+                            "Reconnecting",
+                            "Gateway heartbeat stalled. Opening a fresh connection.",
+                        )
+                        if zombie_ws and not zombie_ws.closed:
+                            try:
+                                await zombie_ws.close(code=4000, message=b"Watchdog heartbeat timeout")
+                            except Exception:
+                                pass
+                        if self.ws is zombie_ws:
+                            self.ws = None
+                        self._schedule_reconnect(1)
+                        continue
 
                     if not self._gateway_transport_alive():
                         stale_ws = self.ws
                         if stale_ws and not stale_ws.closed:
                             try:
-                                await stale_ws.close()
+                                await stale_ws.close(code=4000)
                             except Exception as error:
                                 print(
-                                    f"[VC Manager] Could not close stale gateway for {self.name}: {error}",
+                                    f"[VC Manager] Could not close stale gateway for {self.name}: {sanitize_log_text(error)}",
                                     type_="ERROR",
                                 )
                         if self.ws is stale_ws:
@@ -3495,16 +3718,17 @@ def vc_manager_farm_script():
             return self.watchdog_task
 
         async def start_gateway(self):
-            if self._terminal_failure:
+            if self._terminal_failure or runtime_state.get("closed", False):
                 return False
+            self._ensure_watchdog()
             if self._gateway_transport_alive():
                 return True
             if self.ws and not self.ws.closed:
                 stale_ws = self.ws
                 try:
-                    await stale_ws.close()
+                    await stale_ws.close(code=4000)
                 except Exception as error:
-                    print(f"[VC Manager] Could not reset stale gateway for {self.name}: {error}", type_="ERROR")
+                    print(f"[VC Manager] Could not reset stale gateway for {self.name}: {sanitize_log_text(error)}", type_="ERROR")
                 if self.ws is stale_ws:
                     self.ws = None
             if self._starting:
@@ -3516,18 +3740,19 @@ def vc_manager_farm_script():
                         break
                 return self._gateway_transport_alive()
             self._starting = True
-            start_lock = None
             try:
                 self._closing = False
                 self._set_status("Connecting")
                 if self.http_session is None or self.http_session.closed:
                     self.http_session = self._new_http_session()
                 self._resume_on_hello = bool(self.session_id and self.sequence is not None)
-                start_lock = await wait_for_gateway_start_slot()
-            # Discord starts an opcode heartbeat after HELLO. Disable aiohttp's
-            # WebSocket ping timer because zero can trigger a timeout at once.
-            # Limit the opening handshake with asyncio.wait_for; some aiohttp
-            # builds treat ws_connect's numeric timeout as a receive timeout.
+                await wait_for_gateway_start_slot()
+                if self._closing or runtime_state.get("closed", False):
+                    return False
+                # Discord starts an opcode heartbeat after HELLO. Disable aiohttp's
+                # WebSocket ping timer because zero can trigger a timeout at once.
+                # Limit the opening handshake with asyncio.wait_for; some aiohttp
+                # builds treat ws_connect's numeric timeout as a receive timeout.
                 resume_base = self._normalise_gateway_base(self.resume_gateway_url)
                 gateway_bases = [resume_base]
                 generic_base = "wss://gateway.discord.gg"
@@ -3554,7 +3779,7 @@ def vc_manager_farm_script():
                         connection_error = error
                         print(
                             f"[VC Manager] {self.name} could not open {gateway_base}: "
-                            f"{type(error).__name__}: {error}",
+                            f"{type(error).__name__}: {sanitize_log_text(error)}",
                             type_="ERROR",
                         )
 
@@ -3565,6 +3790,8 @@ def vc_manager_farm_script():
                 gateway_generation = self._gateway_generation
                 self._authenticated_generation = 0
                 self._gateway_ready.clear()
+                self._heartbeat_acknowledged = True
+                self._last_heartbeat_sent_at = 0.0
                 gateway_ws = self.ws
                 self.listener_task = safe_create_task(
                     self._gateway_loop(gateway_ws, gateway_generation)
@@ -3572,48 +3799,58 @@ def vc_manager_farm_script():
                 if self.listener_task is None:
                     self._set_status("Gateway failed", "Nighty could not start the account gateway task. Restart Nighty and try again.")
                     return False
-                self._ensure_watchdog()
                 return True
             except Exception as e:
-                print(f"[VC Manager] Gateway connect failed for {self.name}: {e}", type_="ERROR")
-                self._set_status("Gateway failed", "Could not reach Discord. Check your connection, VPN, or firewall, then try again.")
+                print(f"[VC Manager] Gateway connect failed for {self.name}: {sanitize_log_text(e)}", type_="ERROR")
+                self._set_status("Gateway failed", "Could not reach Discord. Check your connection, VPN, or firewall.")
                 if self.http_session and not self.http_session.closed:
                     await self.http_session.close()
                 self.http_session = None
                 self.ws = None
-                if self.desired_channel_id and not self._closing and not self._terminal_failure:
-                    self._schedule_reconnect(15)
+                if self._can_auto_reconnect():
+                    self._schedule_reconnect(10)
                 return False
             finally:
-                if start_lock and start_lock.locked():
-                    start_lock.release()
                 self._starting = False
 
         async def _heartbeat(self, gateway_ws, gateway_generation, interval):
             try:
                 interval_seconds = max(float(interval) / 1000.0, 1.0)
+                self._heartbeat_interval_s = interval_seconds
                 await asyncio.sleep(random.random() * interval_seconds)
                 while (
                     self.ws is gateway_ws
                     and self._gateway_generation == gateway_generation
                     and not gateway_ws.closed
+                    and not self._closing
+                    and not runtime_state.get("closed", False)
                 ):
                     if not self._heartbeat_acknowledged:
-                        self._retry_delay = 5
-                        self._set_status(
-                            "Reconnecting",
-                            "Discord stopped acknowledging this account's gateway heartbeat. VC Manager is opening a fresh connection.",
-                        )
+                        self._retry_delay = 2
+                        if self._can_auto_reconnect():
+                            self._set_status(
+                                "Reconnecting",
+                                "Heartbeat ACK timed out. Opening a fresh gateway session.",
+                            )
+                        else:
+                            self._set_status(
+                                "Heartbeat failed",
+                                "Heartbeat ACK timed out. Enable Alt Auto-Reconnect to recover automatically.",
+                            )
                         await gateway_ws.close(code=4000, message=b"Heartbeat ACK timeout")
                         return
                     self._heartbeat_acknowledged = False
-                    await gateway_ws.send_json({"op": 1, "d": self.sequence})
+                    self._last_heartbeat_sent_at = time.monotonic()
+                    await asyncio.wait_for(
+                        gateway_ws.send_json({"op": 1, "d": self.sequence}),
+                        timeout=10,
+                    )
                     await asyncio.sleep(interval_seconds)
             except asyncio.CancelledError:
                 pass
             except Exception as error:
-                if not self._closing:
-                    print(f"[VC Manager] Heartbeat stopped for {self.name}: {error}", type_="ERROR")
+                if not self._closing and not runtime_state.get("closed", False):
+                    print(f"[VC Manager] Heartbeat stopped for {self.name}: {sanitize_log_text(error)}", type_="ERROR")
                     if (
                         self.ws is gateway_ws
                         and self._gateway_generation == gateway_generation
@@ -3623,7 +3860,7 @@ def vc_manager_farm_script():
                             await gateway_ws.close(code=4000, message=b"Heartbeat send failed")
                         except Exception as close_error:
                             print(
-                                f"[VC Manager] Could not restart {self.name} after a heartbeat failure: {close_error}",
+                                f"[VC Manager] Could not restart {self.name} after a heartbeat failure: {sanitize_log_text(close_error)}",
                                 type_="ERROR",
                             )
 
@@ -3651,9 +3888,17 @@ def vc_manager_farm_script():
                             self.heartbeat_task = gateway_heartbeat_task
                             await self._send_gateway_login(gateway_ws)
                         elif op == 1:
-                            await gateway_ws.send_json({"op": 1, "d": self.sequence})
+                            self._last_heartbeat_sent_at = time.monotonic()
+                            await asyncio.wait_for(
+                                gateway_ws.send_json({"op": 1, "d": self.sequence}),
+                                timeout=10,
+                            )
                         elif op == 11:
                             self._heartbeat_acknowledged = True
+                            now_mono = time.monotonic()
+                            self._last_heartbeat_ack_at = now_mono
+                            if self._last_heartbeat_sent_at > 0:
+                                self.latency_ms = max(0, int(round((now_mono - self._last_heartbeat_sent_at) * 1000)))
                         elif t == "READY":
                             self.session_id = d.get("session_id")
                             resume_url = str(d.get("resume_gateway_url") or "").strip()
@@ -3711,17 +3956,23 @@ def vc_manager_farm_script():
                                     self.is_deafened = False
                                     self.is_streaming = False
                                     self.is_camera_on = False
-                                    if self.desired_channel_id and not self._closing:
+                                    if self.desired_channel_id and self._can_auto_reconnect():
                                         self._unexpected_voice_losses += 1
-                                        delay = min(15 * (2 ** min(self._unexpected_voice_losses - 1, 4)), 300)
+                                        delay = min(3 * (2 ** min(self._unexpected_voice_losses - 1, 4)), 120)
                                         self._set_status(
                                             "Voice disconnected",
-                                            f"Discord removed this account from voice. VC Manager will retry in {delay} seconds unless you press Leave.",
+                                            f"Removed from voice. Retrying in {delay}s unless you press Leave.",
                                         )
                                         if self._restore_task and not self._restore_task.done():
                                             self._restore_task.cancel()
                                         self._restore_task = None
                                         self._schedule_voice_restore(delay)
+                                    elif self.desired_channel_id and not self._closing:
+                                        self.clear_desired_voice()
+                                        self._set_status(
+                                            "Voice disconnected",
+                                            "Removed from voice. Alt Auto-Reconnect is disabled.",
+                                        )
                                     else:
                                         self._set_status("Ready")
                                 else:
@@ -3741,15 +3992,17 @@ def vc_manager_farm_script():
                                     if self.desired_streaming and (not was_in_vc or previous_channel_id != str(channel_id)):
                                         self._schedule_stream_start()
                         elif op == 7:
+                            # Use close code 4000 (not 1000) so Discord keeps the session resumable.
+                            self._retry_delay = 1
                             self._set_status("Reconnecting")
-                            await gateway_ws.close()
+                            await gateway_ws.close(code=4000, message=b"Gateway requested reconnect")
                         elif op == 9:
                             can_resume = bool(d)
                             if not can_resume:
                                 self._clear_gateway_session()
-                            self._retry_delay = 8
+                            self._retry_delay = random.uniform(1.5, 5.0)
                             self._set_status("Reconnecting")
-                            await gateway_ws.close()
+                            await gateway_ws.close(code=4000, message=b"Invalid session")
                     elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSE):
                         close_code = getattr(gateway_ws, "close_code", None)
                         status, message, should_reconnect, retry_delay = self._gateway_close_details(close_code)
@@ -3817,12 +4070,15 @@ def vc_manager_farm_script():
                         self._restore_task.cancel()
                     self._restore_task = None
                 self._refresh_row()
-                if is_current_generation and not self._closing and should_reconnect:
+                if is_current_generation and self._can_auto_reconnect() and should_reconnect:
                     self._reconnect_attempts += 1
-                    delay = self._retry_delay or min(5 * (2 ** min(self._reconnect_attempts - 1, 5)), 300)
-                    delay += random.uniform(0.0, min(5.0, delay * 0.15))
+                    delay = self._retry_delay or min(3 * (2 ** min(self._reconnect_attempts - 1, 5)), 180)
+                    delay += random.uniform(0.0, min(4.0, delay * 0.15))
                     self._retry_delay = None
                     self._schedule_reconnect(delay)
+                elif is_current_generation and not self._closing and should_reconnect and not is_alt_auto_reconnect:
+                    self._retry_delay = None
+                    self._set_status("Disconnected", "Gateway closed. Alt Auto-Reconnect is off.")
 
         async def join_vc(self, guild_id, channel_id, mute=False, deaf=False, stream=False, video=False):
             if not await self.start_gateway():
@@ -4056,16 +4312,20 @@ def vc_manager_farm_script():
                             }
                         }
                     else:
-                        stream_payload = {
-                            "op": 22,
-                            "d": {
-                                "stream_key": (
-                                    f"guild:{self.current_guild_id}:"
-                                    f"{self.current_channel_id}:{self.user_id}"
-                                )
+                        if not self.user_id:
+                            stream_payload = None
+                        else:
+                            stream_payload = {
+                                "op": 22,
+                                "d": {
+                                    "stream_key": (
+                                        f"guild:{self.current_guild_id}:"
+                                        f"{self.current_channel_id}:{self.user_id}"
+                                    )
+                                }
                             }
-                        }
-                    await self.ws.send_json(stream_payload)
+                    if stream_payload is not None:
+                        await self.ws.send_json(stream_payload)
             except Exception as e:
                 (
                     self.is_muted,
@@ -4648,7 +4908,9 @@ def vc_manager_farm_script():
             return False
 
     def schedule_primary_stream_start(guild_id, channel_id):
+        nonlocal _primary_stream_pending_until
         guild_id, channel_id = str(guild_id), str(channel_id)
+        _primary_stream_pending_until = time.monotonic() + 8.0
         existing = runtime_state.get("primary_stream_start")
         if existing and not existing.done():
             if runtime_state.get("primary_stream_target") == (guild_id, channel_id):
@@ -4657,6 +4919,8 @@ def vc_manager_farm_script():
 
         async def start_after_join():
             await asyncio.sleep(4)
+            if runtime_state.get("closed"):
+                return False
             current = get_current_voice_channel()
             if not is_streaming or not current:
                 return False
@@ -4911,6 +5175,10 @@ def vc_manager_farm_script():
     async def handle_voice_state_update(member, before, after):
         nonlocal active_channel, reconnect_target, intentional_disconnect
         nonlocal is_muted, is_deafened, is_streaming, is_camera_on
+        nonlocal _last_anti_move_at, _primary_stream_pending_until
+
+        if runtime_state.get("closed"):
+            return
 
         bot_user = getattr(bot, "user", None)
         if not bot_user:
@@ -4925,12 +5193,27 @@ def vc_manager_farm_script():
             target_guild_id = str((managed_target or {}).get("guild_id") or "")
             target_channel_id = str((managed_target or {}).get("channel_id") or "")
 
-        # Ignore voice activity started outside VC Manager.
+            # Ignore voice activity started outside VC Manager.
             if not target_guild_id or not event_guild or str(event_guild.id) != target_guild_id:
                 return
 
-            # A move to another channel ends the managed session.
+            # A move to another channel either snaps back (if Lock Channel is on) or ends the managed session.
             if new_channel and str(new_channel.id) != target_channel_id:
+                if is_lock_channel and not intentional_disconnect:
+                    now_mono = time.monotonic()
+                    if now_mono - _last_anti_move_at >= 3.0:
+                        _last_anti_move_at = now_mono
+                        saved_guild = target_guild_id
+                        saved_channel = target_channel_id
+
+                        async def snap_back():
+                            await asyncio.sleep(0.6)
+                            if runtime_state.get("closed") or not is_lock_channel or intentional_disconnect:
+                                return
+                            await connect(saved_guild, saved_channel)
+
+                        safe_create_task(snap_back())
+                        return
                 if old_channel and str(old_channel.id) == target_channel_id:
                     close_participant_sessions(old_channel.id)
                     record_session(old_channel, connection_start_time)
@@ -4949,13 +5232,36 @@ def vc_manager_farm_script():
                 active_channel = None
                 set_connection_start(None)
 
-                # Auto reconnect check
+                # Auto reconnect with capped exponential backoff
                 if not intentional_disconnect and is_auto_reconnect and reconnect_target:
-                    async def reconnect_later():
-                        await asyncio.sleep(3)
-                        if not is_actually_connected() and reconnect_target:
-                            await connect(reconnect_target["guild_id"], reconnect_target["channel_id"])
-                    safe_create_task(reconnect_later())
+                    existing_reconn = runtime_state.get("primary_reconnect_task")
+                    if not existing_reconn or existing_reconn.done():
+                        target_copy = dict(reconnect_target)
+
+                        async def reconnect_later():
+                            delay = 3.0
+                            while (
+                                not runtime_state.get("closed")
+                                and is_auto_reconnect
+                                and not intentional_disconnect
+                                and reconnect_target
+                            ):
+                                await asyncio.sleep(delay)
+                                if (
+                                    runtime_state.get("closed")
+                                    or not is_auto_reconnect
+                                    or intentional_disconnect
+                                    or is_actually_connected()
+                                ):
+                                    return
+                                if await connect(target_copy["guild_id"], target_copy["channel_id"]):
+                                    for _ in range(15):
+                                        await asyncio.sleep(0.4)
+                                        if is_actually_connected():
+                                            return
+                                delay = min(delay * 2.0, 30.0)
+
+                        runtime_state["primary_reconnect_task"] = safe_create_task(reconnect_later())
 
                 intentional_disconnect = False
                 if not is_auto_reconnect:
@@ -4992,14 +5298,15 @@ def vc_manager_farm_script():
 
                 is_muted = bool(getattr(after, "self_mute", False) or getattr(after, "mute", False))
                 is_deafened = bool(getattr(after, "self_deaf", False) or getattr(after, "deaf", False))
-                # The first join event precedes Discord's separate stream packet.
-                # Keep the saved request until the stream can be started.
-                is_streaming = is_streaming or bool(
+                reported_stream = bool(
                     getattr(after, "self_stream", False) or getattr(after, "streaming", False)
                 )
-                is_camera_on = bool(getattr(after, "self_video", False))
-                if is_streaming and joined_now:
+                if joined_now and is_streaming:
+                    _primary_stream_pending_until = time.monotonic() + 8.0
                     schedule_primary_stream_start(new_channel.guild.id, new_channel.id)
+                elif reported_stream or time.monotonic() >= _primary_stream_pending_until:
+                    is_streaming = reported_stream
+                is_camera_on = bool(getattr(after, "self_video", False))
 
                 current_controls = (
                     is_muted,
@@ -5022,7 +5329,7 @@ def vc_manager_farm_script():
         # 2. OTHER MEMBER UPDATES
         cur = get_current_voice_channel()
 
-    # Auto-follow can connect a disconnected primary account.
+        # Auto-follow can connect a disconnected primary account.
         if is_auto_follow and follow_target_id and str(member.id) == str(follow_target_id):
             target_channel = getattr(after, "channel", None) if after else None
             if target_channel and (not cur or target_channel.id != cur.id):
@@ -5038,6 +5345,14 @@ def vc_manager_farm_script():
         is_here = after_channel and str(after_channel.id) == str(cur.id)
         if was_here and not is_here:
             end_participant_session(member.id)
+            if is_activity_alerts:
+                display = getattr(member, "display_name", getattr(member, "name", "User"))
+                tab.toast("Voice activity", f"{display} left #{cur.name}.", "INFO")
+        elif is_here and not was_here:
+            begin_participant_session(member, cur)
+            if is_activity_alerts:
+                display = getattr(member, "display_name", getattr(member, "name", "User"))
+                tab.toast("Voice activity", f"{display} joined #{cur.name}.", "INFO")
         elif is_here:
             begin_participant_session(member, cur)
 
@@ -5499,6 +5814,36 @@ def vc_manager_farm_script():
             else:
                 await ctx.send_v2("Connection Failed", "Discord rejected the voice join request.")
 
+        if app_commands_api is not None and hasattr(slash_vc_join, "autocomplete"):
+            try:
+                @slash_vc_join.autocomplete("channel")
+                async def slash_vc_join_autocomplete(interaction, current: str):
+                    query = str(current or "").strip().casefold()
+                    preferred_guild = getattr(interaction, "guild", None)
+                    guilds = list(getattr(bot, "guilds", []))
+                    if preferred_guild in guilds:
+                        guilds.remove(preferred_guild)
+                        guilds.insert(0, preferred_guild)
+                    choices = []
+                    for guild in guilds:
+                        g_name = str(getattr(guild, "name", "Server"))
+                        for ch in list(getattr(guild, "voice_channels", [])) + list(getattr(guild, "stage_channels", [])):
+                            c_name = str(getattr(ch, "name", "Voice"))
+                            c_id = str(getattr(ch, "id", ""))
+                            haystack = f"{c_name} {g_name} {c_id}".casefold()
+                            if query and query not in haystack:
+                                continue
+                            count = len(getattr(ch, "members", []))
+                            limit = int(getattr(ch, "user_limit", 0) or 0)
+                            cap = str(limit) if limit > 0 else "∞"
+                            label = f"#{c_name} ({count}/{cap}) - {g_name}"[:100]
+                            choices.append(app_commands_api.Choice(name=label, value=c_id))
+                            if len(choices) >= 25:
+                                return choices
+                    return choices
+            except Exception as error:
+                print(f"[VC Manager Slash] Join autocomplete skipped: {error}", type_="ERROR")
+
         @vc_group.command(
             name="load",
             description="Join and enable mute, deafen, stream, and camera",
@@ -5541,18 +5886,19 @@ def vc_manager_farm_script():
             if joined:
                 stream_task = schedule_primary_stream_start(guild.id, target.id)
                 stream_started = bool(await stream_task)
+                is_streaming = True
+                data = load_data()
+                data["settings"].update({
+                    "muted": True,
+                    "deafened": True,
+                    "streaming": True,
+                    "camera_on": True
+                })
+                save_data(data)
             else:
+                is_muted, is_deafened, is_streaming, is_camera_on = old_state
                 set_managed_target()
 
-            is_streaming = True
-            data = load_data()
-            data["settings"].update({
-                "muted": True,
-                "deafened": True,
-                "streaming": True,
-                "camera_on": True
-            })
-            save_data(data)
             await sync_voice_state(update_ui=True)
             if joined:
                 await sync_managed_voice_controls(
@@ -5965,18 +6311,283 @@ def vc_manager_farm_script():
             notice = "Saved the command options." if changed else ""
             await ctx.send_layout(SettingsView(ctx.user.id, notice=notice))
 
+        @vc_group.command(
+            name="alts",
+            description="Monitor or control all managed alt accounts",
+            describe={"action": "Check status, join all, leave all, or reconnect all managed accounts"}
+        )
+        async def slash_vc_alts(
+            ctx,
+            action: Literal["status", "join_all", "leave_all", "reconnect_all"] = "status",
+        ):
+            if not await slash_owner_only(ctx):
+                return
+            if not token_clients:
+                return await ctx.send_v2("Managed Accounts", "No managed accounts saved. Add one in the VC Manager tab.")
+            if not ctx.interaction.response.is_done():
+                await ctx.interaction.response.defer(
+                    thinking=True,
+                    ephemeral=effective_private(ctx._ephemeral),
+                )
+
+            if action == "status":
+                lines = []
+                for client in token_clients.values():
+                    ping_part = f" · `{client.latency_ms}ms`" if isinstance(client.latency_ms, int) else ""
+                    uptime_part = ""
+                    if client.voice_session_started_at and client.is_in_vc:
+                        secs = max(0.0, (datetime.now() - client.voice_session_started_at).total_seconds())
+                        uptime_part = f" · {format_duration(secs)}"
+                    state = client.status
+                    if client.is_in_vc and client.current_channel_id:
+                        _, ch_name = client._voice_target_names(client.current_guild_id, client.current_channel_id)
+                        state = f"Connected to {format_channel_name(ch_name)}"
+                    lines.append(f"- **{client.name}**: {state}{ping_part}{uptime_part}")
+                reconn_label = "Enabled" if is_alt_auto_reconnect else "Disabled"
+                await ctx.send_v2(
+                    "Managed Accounts",
+                    f"**Alt Auto-Reconnect:** {reconn_label}\n\n" + "\n".join(lines),
+                )
+                return
+
+            if action == "join_all":
+                joined_count = 0
+                total = len(token_clients)
+                jobs = []
+                job_clients = []
+                for tid, client in token_clients.items():
+                    g_id, c_id, _ = resolve_token_join_destination(tid)
+                    if g_id and c_id:
+                        job_clients.append(client)
+                        jobs.append(client.join_vc(
+                            g_id, c_id,
+                            mute=bulk_voice_state["mute"],
+                            deaf=bulk_voice_state["deaf"],
+                            stream=bulk_voice_state["stream"],
+                            video=bulk_voice_state["video"],
+                        ))
+                results = await asyncio.gather(*jobs, return_exceptions=True) if jobs else []
+                joined_count = sum(r is True for r in results)
+                update_token_table_rows()
+                await ctx.send_v2("Managed Accounts", f"Joined **{joined_count} / {total}** managed accounts.")
+                return
+
+            if action == "leave_all":
+                targets = [c for c in token_clients.values() if c.is_in_vc or c.desired_channel_id]
+                if not targets:
+                    return await ctx.send_v2("Managed Accounts", "No managed accounts are connected.")
+                results = await asyncio.gather(*(c.leave_vc() for c in targets), return_exceptions=True)
+                left_count = sum(r is True for r in results)
+                update_token_table_rows()
+                await ctx.send_v2("Managed Accounts", f"Disconnected **{left_count} / {len(targets)}** managed accounts.")
+                return
+
+            if action == "reconnect_all":
+                clients_list = list(token_clients.values())
+                results = await asyncio.gather(*(c.force_reconnect() for c in clients_list), return_exceptions=True)
+                ok_count = sum(r is True for r in results)
+                update_token_table_rows()
+                await ctx.send_v2("Managed Accounts", f"Reconnected **{ok_count} / {len(clients_list)}** gateways.")
+
+        @vc_group.command(
+            name="lock",
+            description="Lock the managed voice channel to snap back if dragged",
+            describe={"state": "Enable or disable channel lock (anti-move)"}
+        )
+        async def slash_vc_lock(ctx, state: Literal["enable", "disable"]):
+            nonlocal is_lock_channel
+            if not await slash_owner_only(ctx):
+                return
+            enabled = state == "enable"
+            is_lock_channel = enabled
+            data = load_data()
+            data["settings"]["lock_channel"] = enabled
+            save_data(data)
+            if "lock_channel_toggle" in ui_refs:
+                ui_refs["lock_channel_toggle"].checked = enabled
+            await ctx.send_v2(
+                "Channel Lock",
+                f"Channel lock (anti-move) is now **{'enabled' if enabled else 'disabled'}**.",
+            )
+
+        @vc_group.command(
+            name="follow",
+            description="Follow a user between voice channels, or pass 'off' to disable",
+            describe={"user_id": "Discord user ID to follow, or 'off' to stop following"}
+        )
+        async def slash_vc_follow(ctx, user_id: str = "off"):
+            nonlocal is_auto_follow, follow_target_id
+            if not await slash_owner_only(ctx):
+                return
+            raw = str(user_id or "").strip()
+            if raw.lower() in ("", "off", "disable", "none", "stop"):
+                is_auto_follow = False
+                data = load_data()
+                data["settings"]["auto_follow"] = False
+                save_data(data)
+                if "follow_toggle" in ui_refs:
+                    ui_refs["follow_toggle"].checked = False
+                return await ctx.send_v2("Auto-Follow", "Auto-follow disabled.")
+            cleaned = re.sub(r"\D", "", raw)
+            if not cleaned:
+                return await ctx.error("Enter a valid Discord user ID or `off`.")
+            is_auto_follow = True
+            follow_target_id = cleaned
+            data = load_data()
+            data["settings"]["auto_follow"] = True
+            data["settings"]["follow_target_id"] = cleaned
+            save_data(data)
+            if "follow_toggle" in ui_refs:
+                ui_refs["follow_toggle"].checked = True
+            if "follow_target_input" in ui_refs:
+                ui_refs["follow_target_input"].value = cleaned
+            await ctx.send_v2("Auto-Follow", f"Now following user `{cleaned}`.")
+
+        @vc_group.command(
+            name="timer",
+            description="Set or clear the auto-disconnect timer (0 to 120 minutes)",
+            describe={"minutes": "Minutes until disconnect (0 disables the timer)"}
+        )
+        async def slash_vc_timer(ctx, minutes: int):
+            nonlocal pending_timer_minutes
+            if not await slash_owner_only(ctx):
+                return
+            mins = timer_minutes(minutes)
+            pending_timer_minutes = mins
+            data = load_data()
+            data["settings"]["auto_disconnect_minutes"] = mins if mins > 0 else None
+            save_data(data)
+            await schedule_disconnect(mins)
+            msg = f"Disconnect timer set to **{mins} min**." if mins > 0 else "Disconnect timer disabled."
+            await ctx.send_v2("Disconnect Timer", msg)
+
+        @vc_group.command(
+            name="preset",
+            description="Save, load, list, or delete quick voice presets",
+            describe={
+                "action": "Action to run on presets",
+                "name": "Preset name (required for save, load, and delete)"
+            }
+        )
+        async def slash_vc_preset(
+            ctx,
+            action: Literal["list", "save", "load", "delete"] = "list",
+            name: str = "",
+        ):
+            nonlocal is_muted, is_deafened, is_streaming, is_camera_on
+            if not await slash_owner_only(ctx):
+                return
+            preset_name = str(name or "").strip()[:32]
+            data = load_data()
+            presets = data.setdefault("presets", {})
+
+            if action == "list":
+                if not presets:
+                    return await ctx.send_v2("Voice Presets", "No presets saved. Join a channel and run `/vc preset save <name>`.")
+                lines = []
+                for p_name, entry in presets.items():
+                    flags = []
+                    if entry.get("muted"):
+                        flags.append("Mute")
+                    if entry.get("deafened"):
+                        flags.append("Deaf")
+                    if entry.get("streaming"):
+                        flags.append("Stream")
+                    if entry.get("camera_on"):
+                        flags.append("Camera")
+                    flag_text = ", ".join(flags) if flags else "Open mic"
+                    lines.append(
+                        f"- **{p_name}**: {format_channel_name(entry.get('channel_name', '?'))} "
+                        f"in **{entry.get('guild_name', '?')}** ({flag_text})"
+                    )
+                return await ctx.send_v2("Voice Presets", "\n".join(lines))
+
+            if not preset_name:
+                return await ctx.error("Provide a preset name.")
+
+            if action == "save":
+                current = get_current_voice_channel()
+                if not current:
+                    return await ctx.error("Connect through VC Manager before saving a preset.")
+                presets[preset_name] = {
+                    "guild_id": str(current.guild.id),
+                    "guild_name": str(current.guild.name),
+                    "channel_id": str(current.id),
+                    "channel_name": str(current.name),
+                    "muted": bool(is_muted),
+                    "deafened": bool(is_deafened),
+                    "streaming": bool(is_streaming),
+                    "camera_on": bool(is_camera_on),
+                }
+                if not save_data(data):
+                    return await ctx.error("Nighty could not save the preset.")
+                return await ctx.send_v2(
+                    "Preset Saved",
+                    f"Saved **{preset_name}** for {format_channel_name(current.name)} in **{current.guild.name}**.",
+                )
+
+            if action == "delete":
+                if preset_name not in presets:
+                    return await ctx.error(f"Preset `{preset_name}` does not exist.")
+                presets.pop(preset_name, None)
+                save_data(data)
+                return await ctx.send_v2("Preset Deleted", f"Removed preset **{preset_name}**.")
+
+            if action == "load":
+                entry = presets.get(preset_name)
+                if not entry:
+                    return await ctx.error(f"Preset `{preset_name}` does not exist.")
+                if not ctx.interaction.response.is_done():
+                    await ctx.interaction.response.defer(
+                        thinking=True,
+                        ephemeral=effective_private(ctx._ephemeral),
+                    )
+                is_muted = bool(entry.get("muted", False))
+                is_deafened = bool(entry.get("deafened", False))
+                is_streaming = bool(entry.get("streaming", False))
+                is_camera_on = bool(entry.get("camera_on", False))
+                ok = await connect(entry["guild_id"], entry["channel_id"])
+                if not ok:
+                    return await ctx.error(f"Could not connect to preset **{preset_name}**.")
+                if is_streaming:
+                    schedule_primary_stream_start(entry["guild_id"], entry["channel_id"])
+                await sync_voice_state(update_ui=True)
+                await ctx.send_v2(
+                    "Preset Loaded",
+                    f"Loaded **{preset_name}** ({format_channel_name(entry.get('channel_name', '?'))}).",
+                )
+
+        if app_commands_api is not None and hasattr(slash_vc_preset, "autocomplete"):
+            try:
+                @slash_vc_preset.autocomplete("name")
+                async def slash_vc_preset_autocomplete(interaction, current: str):
+                    query = str(current or "").strip().casefold()
+                    presets = load_data().get("presets", {})
+                    return [
+                        app_commands_api.Choice(name=p_name[:100], value=p_name)
+                        for p_name in presets.keys()
+                        if not query or query in p_name.casefold()
+                    ][:25]
+            except Exception:
+                pass
+
         @vc_group.command(name="help", description="Show all VC Manager slash commands")
         async def slash_vc_help(ctx):
             if not await slash_owner_only(ctx):
                 return
             command_list = (
-                "`/vc join`: Join by channel ID or name\n"
+                "`/vc join`: Join by channel ID or name (with autocomplete)\n"
                 "`/vc load`: Join with all voice controls enabled\n"
                 "`/vc leave`: Disconnect the managed session\n"
                 "`/vc mute state:<enable|disable>`: Set microphone mute\n"
                 "`/vc deafen state:<enable|disable>`: Set audio deafen\n"
                 "`/vc stream state:<enable|disable>`: Set screen share\n"
-                "`/vc camera state:<enable|disable>`: Set the camera state\n"
+                "`/vc camera state:<enable|disable>`: Set camera state\n"
+                "`/vc alts action:<status|join_all|leave_all|reconnect_all>`: Manage alt accounts\n"
+                "`/vc lock state:<enable|disable>`: Snap back if dragged out of channel\n"
+                "`/vc follow user_id:<id|off>`: Follow a user between voice channels\n"
+                "`/vc timer minutes:<0-120>`: Set or clear disconnect timer\n"
+                "`/vc preset action:<list|save|load|delete>`: Manage quick voice presets\n"
                 "`/vc list`: List channel participants\n"
                 "`/vc history page:<number>`: Browse saved sessions with buttons\n"
                 "`/vc status`: Show connection details\n"
@@ -6144,18 +6755,23 @@ def vc_manager_farm_script():
     automation_card = automation_settings_row.create_card(
         width="full", height="auto", vertical_align="start", gap=3
     )
-    automation_pager = CardPager(automation_card, max_height=300)
-    automation_page = automation_pager.create_page()
-    automation_page.create_ui_element(UI.Text, content="Automation & Timers", size="lg", weight="bold")
+    automation_pager = CardPager(automation_card, max_height=220)
+    automation_pager_page = automation_pager.create_page()
 
+    automation_page = automation_pager_page.create_group(type="rows", gap=3, full_width=True)
+    automation_page.create_ui_element(UI.Text, content="Automation & Protection", size="lg", weight="bold")
     reconnect_toggle = automation_page.create_ui_element(UI.Toggle, label="Auto-Reconnect on Drop", checked=False)
+    alt_reconnect_toggle = automation_page.create_ui_element(UI.Toggle, label="Alt Auto-Reconnect", checked=True)
+    lock_channel_toggle = automation_page.create_ui_element(UI.Toggle, label="Lock Channel (Anti-Move)", checked=False)
     leave_alone_toggle = automation_page.create_ui_element(UI.Toggle, label="Leave When Alone in VC", checked=False)
-    follow_toggle = automation_page.create_ui_element(UI.Toggle, label="Auto-Follow User", checked=False)
-    follow_target_input = automation_page.create_ui_element(
+
+    follow_timer_page = automation_pager_page.create_group(type="rows", gap=3, full_width=True)
+    follow_timer_page.create_ui_element(UI.Text, content="Follow & Timers", size="lg", weight="bold")
+    follow_toggle = follow_timer_page.create_ui_element(UI.Toggle, label="Auto-Follow User", checked=False)
+    follow_target_input = follow_timer_page.create_ui_element(
         UI.Input, label="Target User ID", placeholder="Enter Discord User ID...", full_width=True
     )
 
-    automation_page.create_ui_element(UI.Space, height="20px")
     pending_timer_minutes = timer_minutes(load_data().get("settings", {}).get("auto_disconnect_minutes"))
 
     def handle_timer_slider(value):
@@ -6165,7 +6781,7 @@ def vc_manager_farm_script():
         except (TypeError, ValueError):
             pending_timer_minutes = 0
 
-    timer_group = automation_page.create_group(type="columns", gap=2)
+    timer_group = follow_timer_page.create_group(type="columns", gap=2)
     timer_slider = timer_group.create_ui_element(
         UI.Slider,
         label="Disconnect timer",
@@ -6178,6 +6794,8 @@ def vc_manager_farm_script():
     automation_pager.build()
 
     ui_refs["reconnect_toggle"] = reconnect_toggle
+    ui_refs["alt_reconnect_toggle"] = alt_reconnect_toggle
+    ui_refs["lock_channel_toggle"] = lock_channel_toggle
     ui_refs["leave_alone_toggle"] = leave_alone_toggle
     ui_refs["follow_toggle"] = follow_toggle
     ui_refs["follow_target_input"] = follow_target_input
@@ -6189,7 +6807,7 @@ def vc_manager_farm_script():
         width="full", height="auto", vertical_align="start", gap=3
     )
     command_settings_card.create_ui_element(
-        UI.Text, content="Command Settings", size="lg", weight="bold"
+        UI.Text, content="Command & Alert Settings", size="lg", weight="bold"
     )
     command_ephemeral_toggle = command_settings_card.create_ui_element(
         UI.Toggle,
@@ -6206,15 +6824,21 @@ def vc_manager_farm_script():
         label="Detailed Status",
         checked=command_settings["detailed_status"],
     )
+    activity_alerts_toggle = command_settings_card.create_ui_element(
+        UI.Toggle,
+        label="Voice Activity Alerts",
+        checked=False,
+    )
     command_settings_card.create_ui_element(
         UI.Text,
-        content="These toggles also control slash command settings.",
+        content="Syncs with /vc settings and live channel toasts.",
         size="sm",
     )
 
     ui_refs["command_ephemeral_toggle"] = command_ephemeral_toggle
     ui_refs["command_theme_toggle"] = command_theme_toggle
     ui_refs["command_detailed_toggle"] = command_detailed_toggle
+    ui_refs["activity_alerts_toggle"] = activity_alerts_toggle
 
     # 2. MULTI-TOKEN CONTAINER
     multi_token_container = tab.create_container(type="rows", width="full", height="auto", gap=4)
@@ -6848,6 +7472,12 @@ def vc_manager_farm_script():
             elif item.get("preferred_channel_id"):
                 ch_info = "Saved destination"
 
+            uptime_text = ""
+            if client and in_vc and client.voice_session_started_at:
+                uptime_sec = max(0.0, (datetime.now() - client.voice_session_started_at).total_seconds())
+                uptime_text = format_duration(uptime_sec)
+            ping_ms = getattr(client, "latency_ms", None) if client else None
+
             rows.append({
                 "id": str(tid),
                 "account_id": str(client.user_id) if (client and client.user_id) else f"{tid[:8]}...",
@@ -6856,6 +7486,8 @@ def vc_manager_farm_script():
                 "server": server_info,
                 "channel": ch_info,
                 "status": status_text,
+                "ping_ms": ping_ms,
+                "uptime": uptime_text,
                 "error": error_text,
                 "connected": in_vc,
                 "pending": bool(client and client.desired_channel_id and not in_vc),
@@ -7402,6 +8034,58 @@ def vc_manager_farm_script():
             safe_create_task(startup_sync())
         tab.toast("Auto-reconnect", "Enabled" if is_auto_reconnect else "Disabled", "SUCCESS")
 
+    async def handle_alt_reconnect_toggle(checked):
+        nonlocal is_alt_auto_reconnect
+        previous_value = is_alt_auto_reconnect
+        is_alt_auto_reconnect = as_bool(checked)
+        data = load_data()
+        data["settings"]["alt_auto_reconnect"] = is_alt_auto_reconnect
+        if not save_data(data):
+            is_alt_auto_reconnect = previous_value
+            alt_reconnect_toggle.checked = previous_value
+            tab.toast("Setting not saved", "Nighty could not save Alt Auto-Reconnect. Check file permissions.", "ERROR")
+            return
+        if is_alt_auto_reconnect:
+            for client in list(token_clients.values()):
+                if not client._terminal_failure and not client._closing:
+                    if not client._gateway_transport_alive():
+                        client._schedule_reconnect(0)
+                    elif client.desired_channel_id and not client.is_in_vc:
+                        client._schedule_voice_restore(0)
+        else:
+            for client in list(token_clients.values()):
+                if client.reconnect_task and not client.reconnect_task.done():
+                    client.reconnect_task.cancel()
+                if client._restore_task and not client._restore_task.done():
+                    client._restore_task.cancel()
+        tab.toast("Alt Auto-Reconnect", "Enabled" if is_alt_auto_reconnect else "Disabled", "SUCCESS")
+
+    async def handle_lock_channel_toggle(checked):
+        nonlocal is_lock_channel
+        previous_value = is_lock_channel
+        is_lock_channel = as_bool(checked)
+        data = load_data()
+        data["settings"]["lock_channel"] = is_lock_channel
+        if not save_data(data):
+            is_lock_channel = previous_value
+            lock_channel_toggle.checked = previous_value
+            tab.toast("Setting not saved", "Nighty could not save Channel Lock. Check file permissions.", "ERROR")
+            return
+        tab.toast("Channel Lock", "Enabled (anti-move active)" if is_lock_channel else "Disabled", "SUCCESS")
+
+    async def handle_activity_alerts_toggle(checked):
+        nonlocal is_activity_alerts
+        previous_value = is_activity_alerts
+        is_activity_alerts = as_bool(checked)
+        data = load_data()
+        data["settings"]["activity_alerts"] = is_activity_alerts
+        if not save_data(data):
+            is_activity_alerts = previous_value
+            activity_alerts_toggle.checked = previous_value
+            tab.toast("Setting not saved", "Nighty could not save Voice Activity Alerts.", "ERROR")
+            return
+        tab.toast("Voice Activity Alerts", "Enabled" if is_activity_alerts else "Disabled", "SUCCESS")
+
     async def handle_leave_alone_toggle(checked):
         nonlocal is_leave_when_alone
         previous_value = is_leave_when_alone
@@ -7512,10 +8196,10 @@ def vc_manager_farm_script():
             channel_name=html_escape(str(cur.name)),
             guild_name=html_escape(str(cur.guild.name)),
             channel_id=str(cur.id),
-            bitrate=f"{int(getattr(cur, 'bitrate', 64000) / 1000)} kbps",
-            user_limit=str(cur.user_limit) if getattr(cur, 'user_limit', 0) > 0 else "Unlimited",
+            bitrate=f"{int((getattr(cur, 'bitrate', 64000) or 64000) / 1000)} kbps",
+            user_limit=str(cur.user_limit) if (getattr(cur, 'user_limit', 0) or 0) > 0 else "Unlimited",
             rtc_region=str(getattr(cur, 'rtc_region', 'Automatic') or 'Automatic').title(),
-            participants_count=str(len(cur.members)),
+            participants_count=str(len(getattr(cur, "members", []) or [])),
             onClose=lambda: None
         )
 
@@ -7614,20 +8298,18 @@ def vc_manager_farm_script():
                 return
             if request_id:
                 token_add_requests[request_id] = now
-            token_value = (
-                form_input_text(callback_data.get("token"))
-            )
-            name_value = (
-                form_input_text(callback_data.get("name"))
-            )
-            tok = token_value.strip().strip('"').strip("'").strip()
-            name = name_value.strip() or f"Token #{len(token_clients)+1}"
+            token_value = form_input_text(callback_data.get("token"))
+            name_value = form_input_text(callback_data.get("name"))
+            tok = clean_token_input(token_value)
+            if tok.lower().startswith(("bot ", "bearer ")):
+                tab.toast("Invalid token format", "Paste a Discord user token, not a Bot or Bearer prefix.", "ERROR")
+                return
 
             if not tok:
                 tab.toast("Token missing", "Paste the account token before pressing Add Account.", "ERROR")
                 return
-            if any(character.isspace() for character in tok):
-                tab.toast("Token has spaces", "Copy the raw token only. Remove quotes, labels, and spaces.", "ERROR")
+            if any(character.isspace() or ord(character) < 32 or ord(character) > 126 for character in tok):
+                tab.toast("Invalid characters", "Copy the raw token only. Remove quotes, labels, and spaces.", "ERROR")
                 return
 
             data = load_tokens()
@@ -7637,11 +8319,37 @@ def vc_manager_farm_script():
             if any(isinstance(item, dict) and str(item.get("token", "")).strip() == tok for item in data.get("tokens", [])):
                 tab.toast("Account already added", "Managed Accounts already contains this token.", "ERROR")
                 return
+
+            # Verify token with Discord before saving so invalid tokens never pollute storage.
+            verified, user_info, verify_error = await verify_discord_token(tok)
+            if not verified:
+                tab.toast("Token rejected", verify_error, "ERROR")
+                return
+
+            verified_user_id = str(user_info.get("id") or "")
+            primary_id = str(getattr(getattr(bot, "user", None), "id", "") or "")
+            if verified_user_id and primary_id and verified_user_id == primary_id:
+                tab.toast(
+                    "Primary account",
+                    "This token belongs to your active Nighty account. Control it from the main panel instead.",
+                    "ERROR",
+                )
+                return
+            if verified_user_id and any(
+                getattr(existing, "user_id", None) == verified_user_id
+                for existing in token_clients.values()
+            ):
+                tab.toast("Account already added", "This Discord account is already in Managed Accounts.", "ERROR")
+                return
+
+            discord_name = str(user_info.get("global_name") or user_info.get("username") or "").strip()
+            name = name_value.strip() or discord_name or f"Token #{len(token_clients)+1}"
             new_id = str(uuid.uuid4())
             data["tokens"].append({
                 "id": new_id,
                 "token": tok,
                 "name": name,
+                "user_id": verified_user_id,
                 "preferred_guild_id": "",
                 "preferred_channel_id": "",
                 "stay_connected": False,
@@ -7652,6 +8360,7 @@ def vc_manager_farm_script():
             account_saved = True
 
             client = GatewayVoiceClient(tok, name=name, record_id=new_id)
+            client.user_id = verified_user_id or None
             token_clients[new_id] = client
             started = await client.start_gateway()
             if started:
@@ -7903,6 +8612,21 @@ def vc_manager_farm_script():
         if action == "copy-token":
             handle_token_copy(row_id)
             return
+        if action == "reconnect":
+            async def reconnect_single():
+                client = token_clients.get(row_id)
+                if not client:
+                    tab.toast("Account unavailable", "Refresh Managed Accounts and try again.", "ERROR")
+                    return
+                tab.toast("Reconnecting", f"Resetting gateway for {client.name}...", "INFO")
+                ok = await client.force_reconnect()
+                update_token_table_rows()
+                if ok:
+                    tab.toast("Reconnected", f"{client.name} opened a fresh gateway session.", "SUCCESS")
+                else:
+                    tab.toast("Reconnect failed", client.last_error or "Could not open gateway.", "ERROR")
+            safe_create_task(reconnect_single())
+            return
         if action == "logs":
             handle_token_history(row_id)
             return
@@ -8151,7 +8875,10 @@ def vc_manager_farm_script():
     stream_toggle.onChange = handle_stream_toggle
     camera_toggle.onChange = handle_camera_toggle
     reconnect_toggle.onChange = handle_reconnect_toggle
+    alt_reconnect_toggle.onChange = handle_alt_reconnect_toggle
+    lock_channel_toggle.onChange = handle_lock_channel_toggle
     leave_alone_toggle.onChange = handle_leave_alone_toggle
+    activity_alerts_toggle.onChange = handle_activity_alerts_toggle
     follow_toggle.onChange = handle_follow_toggle
     follow_target_input.onInput = handle_follow_target_input
     apply_timer_btn.onClick = handle_apply_timer
@@ -8181,6 +8908,9 @@ def vc_manager_farm_script():
     is_streaming = as_bool(settings.get("streaming", False))
     is_camera_on = as_bool(settings.get("camera_on", False))
     is_auto_reconnect = as_bool(settings.get("auto_reconnect", False))
+    is_alt_auto_reconnect = as_bool(settings.get("alt_auto_reconnect", True))
+    is_lock_channel = as_bool(settings.get("lock_channel", False))
+    is_activity_alerts = as_bool(settings.get("activity_alerts", False))
     is_leave_when_alone = as_bool(settings.get("leave_when_alone", False))
     is_auto_follow = as_bool(settings.get("auto_follow", False))
     follow_target_id = str(settings.get("follow_target_id", ""))
@@ -8202,7 +8932,10 @@ def vc_manager_farm_script():
         "video": is_camera_on,
     })
     reconnect_toggle.checked = is_auto_reconnect
+    alt_reconnect_toggle.checked = is_alt_auto_reconnect
+    lock_channel_toggle.checked = is_lock_channel
     leave_alone_toggle.checked = is_leave_when_alone
+    activity_alerts_toggle.checked = is_activity_alerts
     follow_toggle.checked = is_auto_follow
     follow_target_input.value = follow_target_id
     sync_command_settings_ui()
@@ -8297,9 +9030,11 @@ def vc_manager_farm_script():
         refresh_destination_account_items(preserve_selection=True)
     async def live_timer_ticker():
         tick_count = 0
-        while True:
+        while not runtime_state.get("closed"):
             try:
                 await asyncio.sleep(1)
+                if runtime_state.get("closed"):
+                    break
                 tick_count += 1
                 cur = get_current_voice_channel()
                 if cur and connection_start_time:
@@ -8308,15 +9043,20 @@ def vc_manager_farm_script():
                     ui_refs["session_time_text"].content = f"Session: {format_duration(session_seconds)}"
                     ui_refs["total_time_text"].content = f"Total Time: {format_duration(total_seconds)}"
                 if tick_count % 5 == 0:
-                    await sync_voice_state(update_ui=True)
-                if tick_count % 10 == 0:
-                    # Some Nighty web builds redraw the tab after Socket.IO connects.
-                    # Reinstall CUI so refreshes do not leave serialized placeholders.
-                    reeval()
+                    await sync_voice_state(update_ui=False)
+                    if any(client.is_in_vc for client in token_clients.values()):
+                        update_token_table_rows()
+                if tick_count % 15 == 0:
+                    # Lightweight check: only rescan DOM if raw __CUI__ placeholders exist.
+                    evaluate_js(
+                        "(function(){if(window.cUIData&&document.body&&"
+                        "document.body.textContent.indexOf('__CUI__')!==-1){"
+                        "window.cUIData.scanAndInject(document);}})();"
+                    )
             except asyncio.CancelledError:
                 break
             except Exception as e:
-                print(f"[VC Manager] Timer update failed: {e}", type_="ERROR")
+                print(f"[VC Manager] Timer update failed: {sanitize_log_text(e)}", type_="ERROR")
 
     def ensure_live_timer():
         existing = runtime_state.get("ticker_task")
@@ -8327,6 +9067,8 @@ def vc_manager_farm_script():
 
     @bot.listen("on_ready")
     async def handle_bot_ready():
+        if runtime_state.get("closed"):
+            return
         await startup_sync()
         ensure_live_timer()
 
