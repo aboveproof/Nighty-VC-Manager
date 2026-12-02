@@ -3,7 +3,7 @@
 # Voice controls, session data, and multi-token account management for Nighty
 
 @nightyScript(
-    name="VC Manager v4.7.0",
+    name="VC Manager v4.7.1 Hotfix",
     author="@rico, @snowy, @factz",
     description="Manage voice connections, alt accounts, reconnects, anti-move, follow mode, timers, and stats.",
     usage="/vc <join|load|leave|mute|deafen|stream|camera|alts|lock|follow|timer|preset|list|history|status|stats|settings|help>"
@@ -80,7 +80,7 @@ def vc_manager_farm_script():
         )
         return
 
-    SCRIPT_VERSION = "4.7.0"
+    SCRIPT_VERSION = "4.7.1"
     PROJECT_URL = "https://github.com/aboveproof/Nighty-VC-Manager"
     VERSION_SOURCE_URL = (
         "https://raw.githubusercontent.com/aboveproof/Nighty-VC-Manager/main/VCManager.py"
