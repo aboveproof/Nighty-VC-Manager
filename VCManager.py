@@ -3,10 +3,10 @@
 # Voice controls, session data, and multi-token account management for Nighty
 
 @nightyScript(
-    name="VC Manager v4.7.1",
+    name="VC Manager v4.8.0",
     author="@rico, @snowy, @factz",
-    description="Manage voice connections, alt accounts, reconnects, anti-move, follow mode, timers, and stats.",
-    usage="/vc <join|load|leave|mute|deafen|stream|camera|alts|lock|follow|timer|preset|list|history|status|stats|settings|help>"
+    description="Manage voice connections, alt accounts, watchlist, channel sniper, analytics, and presets.",
+    usage="/vc <join|load|leave|mute|deafen|stream|camera|alts|lock|follow|watch|snipe|timer|preset|list|history|status|stats|analytics|settings|help>"
 )
 def vc_manager_farm_script():
     """
@@ -80,7 +80,7 @@ def vc_manager_farm_script():
         )
         return
 
-    SCRIPT_VERSION = "4.7.1"
+    SCRIPT_VERSION = "4.8.0"
     PROJECT_URL = "https://github.com/aboveproof/Nighty-VC-Manager"
     VERSION_SOURCE_URL = (
         "https://raw.githubusercontent.com/aboveproof/Nighty-VC-Manager/main/VCManager.py"
@@ -247,6 +247,14 @@ def vc_manager_farm_script():
                 def c_method(self, **kwargs):
                     CUI._shared["seq"] += 1
                     ins_id = f"__CUI_CALLABLE__{e_name}__{CUI._shared['seq']}"
+                    # Prune old callable payloads so repeated modal opens do not grow RAM unbounded.
+                    callable_keys = [
+                        k for k, v in CUI.instances.items()
+                        if isinstance(v, dict) and v.get("type") == "callable"
+                    ]
+                    if len(callable_keys) >= 24:
+                        for stale_key in callable_keys[:-23]:
+                            CUI.instances.pop(stale_key, None)
                     CUI.instances[ins_id] = {"kwargs": kwargs, "type": "callable"}
                     valid_params = CUI.registry[e_name]["init_params"]
                     filtered_kwargs = {k: v for k, v in kwargs.items() if k in valid_params}
@@ -1062,19 +1070,46 @@ def vc_manager_farm_script():
                     <label>
                         <span>User Token</span>
                         <div class="vc-token-input-wrap">
-                            <input data-vc-token-input type="password" autocomplete="new-password" autocapitalize="none" spellcheck="false" placeholder="Paste Discord token..." />
-                            <button type="button" class="vc-token-eye" onclick="var i=this.previousElementSibling;if(i){i.type=i.type==='password'?'text':'password';this.textContent=i.type==='password'?'Show':'Hide';}">Show</button>
+                            <input data-vc-token-input type="password" autocomplete="new-password" autocapitalize="none" spellcheck="false" placeholder="Paste Discord token..." onkeydown="if(event.key==='Enter'){event.preventDefault();window.VCManagerTokenForm&&window.VCManagerTokenForm.submit(this.closest('[data-vc-token-form]').querySelector('[data-vc-token-submit]'));}" />
+                            <button type="button" class="vc-token-eye" data-vc-token-eye onclick="var i=this.previousElementSibling;if(i){i.type=i.type==='password'?'text':'password';this.textContent=i.type==='password'?'Show':'Hide';}">Show</button>
                         </div>
                     </label>
                     <label>
                         <span>Account Label</span>
-                        <input data-vc-token-name type="text" autocomplete="off" placeholder="e.g. Alt #1" />
+                        <input data-vc-token-name type="text" autocomplete="off" placeholder="Optional (defaults to Discord username)" onkeydown="if(event.key==='Enter'){event.preventDefault();window.VCManagerTokenForm&&window.VCManagerTokenForm.submit(this.closest('[data-vc-token-form]').querySelector('[data-vc-token-submit]'));}" />
                     </label>
                     <div class="vc-token-account-actions">
                         <button type="button" class="vc-token-account-submit" data-vc-token-submit onclick="window.VCManagerTokenForm.submit(this)">Add Account</button>
                     </div>
                     <div class="vc-token-account-error" data-vc-token-error role="status"></div>
                     <button type="button" data-vc-token-proxy onclick="${on_add}" style="display:none;"></button>
+                </div>
+            """
+
+    @cui_new(type="element")
+    class BulkTokenImportForm:
+        _init_params = ["self", "form_id", "on_import"]
+
+        def __init__(self, form_id=None, on_import=None):
+            self.funcs = [on_import]
+            self.html = """
+                <style>
+                    .vc-bulk-import-form { display:flex; flex-direction:column; gap:10px; width:100%; min-height:210px; box-sizing:border-box; }
+                    .vc-bulk-import-form textarea { width:100%; min-height:118px; max-height:160px; resize:vertical; box-sizing:border-box; padding:10px 12px; border:1px solid rgba(255,255,255,.18); border-radius:9px; background:rgba(8,12,20,.38); color:inherit; font-family:monospace; font-size:12px; line-height:1.45; outline:none; }
+                    .vc-bulk-import-form textarea:focus { border-color:rgba(67,151,218,.85); background:rgba(8,12,20,.54); box-shadow:0 0 0 3px rgba(38,143,213,.13); }
+                    .vc-bulk-import-actions { display:flex; align-items:center; gap:8px; margin-top:auto; }
+                    .vc-bulk-import-submit { min-height:38px; border:1px solid rgba(255,255,255,.08); border-radius:8px; padding:0 14px; background:#268fd5; color:#fff; font:inherit; font-weight:600; font-size:13px; cursor:pointer; }
+                    .vc-bulk-import-submit:hover { background:#3199dd; }
+                    .vc-bulk-import-submit:disabled { cursor:wait; opacity:.65; }
+                    .vc-bulk-import-status { display:none; font-size:12px; line-height:1.35; opacity:.88; }
+                </style>
+                <div id="${data.form_id}" class="vc-bulk-import-form" data-vc-bulk-form>
+                    <textarea data-vc-bulk-textarea autocomplete="off" spellcheck="false" placeholder="One per line: token  OR  Label:token"></textarea>
+                    <div class="vc-bulk-import-actions">
+                        <button type="button" class="vc-bulk-import-submit" data-vc-bulk-submit onclick="window.VCManagerBulkImport&&window.VCManagerBulkImport.submit(this)">Import Tokens</button>
+                    </div>
+                    <div class="vc-bulk-import-status" data-vc-bulk-status role="status"></div>
+                    <button type="button" data-vc-bulk-proxy onclick="${on_import}" style="display:none;"></button>
                 </div>
             """
 
@@ -2079,25 +2114,116 @@ def vc_manager_farm_script():
                     }
                 }, 45000);
             },
-            finish: function(formId, shouldClear) {
+            finish: function(formId, shouldClear, errorMessage) {
                 const form = document.getElementById(formId);
                 if (!form) return;
                 const tokenInput = form.querySelector('[data-vc-token-input]');
+                const eyeButton = form.querySelector('[data-vc-token-eye]');
                 const nameInput = form.querySelector('[data-vc-token-name]');
                 const proxy = form.querySelector('[data-vc-token-proxy]');
                 const submitButton = form.querySelector('[data-vc-token-submit]');
+                const errorNode = form.querySelector('[data-vc-token-error]');
                 if (proxy) {
                     proxy.value = '';
                     proxy.removeAttribute('value');
                 }
-                if (shouldClear && tokenInput) tokenInput.value = '';
+                if (shouldClear && tokenInput) {
+                    tokenInput.value = '';
+                    tokenInput.type = 'password';
+                    if (eyeButton) eyeButton.textContent = 'Show';
+                }
                 if (shouldClear && nameInput) nameInput.value = '';
+                if (errorNode) {
+                    if (errorMessage) {
+                        errorNode.textContent = String(errorMessage);
+                        errorNode.style.display = 'block';
+                    } else {
+                        errorNode.textContent = '';
+                        errorNode.style.display = 'none';
+                    }
+                }
                 if (submitButton) {
                     if (submitButton.vcSubmitTimeout) clearTimeout(submitButton.vcSubmitTimeout);
                     submitButton.vcSubmitTimeout = null;
                     delete submitButton.dataset.vcSubmitting;
                     submitButton.disabled = false;
                     submitButton.textContent = 'Add Account';
+                }
+            }
+        };
+
+        window.VCManagerBulkImport = {
+            submit: function(button) {
+                if (!button || button.dataset.vcImporting === 'true') return;
+                const form = button.closest ? button.closest('[data-vc-bulk-form]') : null;
+                if (!form) return;
+                const area = form.querySelector('[data-vc-bulk-textarea]');
+                const proxy = form.querySelector('[data-vc-bulk-proxy]');
+                const statusNode = form.querySelector('[data-vc-bulk-status]');
+                if (!area || !proxy) return;
+                const rawText = String(area.value || '').trim();
+                if (!rawText) {
+                    if (statusNode) {
+                        statusNode.textContent = 'Paste at least one token first.';
+                        statusNode.style.color = '#f38ba8';
+                        statusNode.style.display = 'block';
+                    }
+                    return;
+                }
+                button.dataset.vcImporting = 'true';
+                button.disabled = true;
+                button.textContent = 'Verifying...';
+                if (statusNode) {
+                    statusNode.textContent = 'Validating tokens with Discord...';
+                    statusNode.style.color = '#94a3b8';
+                    statusNode.style.display = 'block';
+                }
+                const payload = JSON.stringify({
+                    lines: rawText,
+                    request_id: (
+                        window.crypto && typeof window.crypto.randomUUID === 'function'
+                            ? window.crypto.randomUUID()
+                            : String(Date.now()) + '-' + Math.random().toString(16).slice(2)
+                    )
+                });
+                proxy.value = payload;
+                proxy.setAttribute('value', payload);
+                proxy.click();
+                proxy.value = '';
+                proxy.removeAttribute('value');
+                if (button.vcImportTimeout) clearTimeout(button.vcImportTimeout);
+                button.vcImportTimeout = setTimeout(() => {
+                    if (button.dataset.vcImporting !== 'true') return;
+                    window.VCManagerBulkImport.finish(form.id, false, 'Import timed out. Reload the tab and try again.', true);
+                }, 120000);
+            },
+            finish: function(formId, shouldClear, message, isError) {
+                const form = document.getElementById(formId);
+                if (!form) return;
+                const area = form.querySelector('[data-vc-bulk-textarea]');
+                const proxy = form.querySelector('[data-vc-bulk-proxy]');
+                const button = form.querySelector('[data-vc-bulk-submit]');
+                const statusNode = form.querySelector('[data-vc-bulk-status]');
+                if (proxy) {
+                    proxy.value = '';
+                    proxy.removeAttribute('value');
+                }
+                if (shouldClear && area) area.value = '';
+                if (statusNode) {
+                    if (message) {
+                        statusNode.textContent = String(message);
+                        statusNode.style.color = isError ? '#f38ba8' : '#86efac';
+                        statusNode.style.display = 'block';
+                    } else {
+                        statusNode.style.display = 'none';
+                    }
+                }
+                if (button) {
+                    if (button.vcImportTimeout) clearTimeout(button.vcImportTimeout);
+                    button.vcImportTimeout = null;
+                    delete button.dataset.vcImporting;
+                    button.disabled = false;
+                    button.textContent = 'Import Tokens';
                 }
             }
         };
@@ -2113,7 +2239,8 @@ def vc_manager_farm_script():
             const automationCard =
                 findCard('Automation & Protection') ||
                 findCard('Automation & Timers') ||
-                findCard('Follow & Timers');
+                findCard('Follow & Timers') ||
+                findCard('Watchlist & Sniper');
             const commandCard =
                 findCard('Command & Alert Settings') ||
                 findCard('Quick Voice Presets') ||
@@ -2366,6 +2493,7 @@ def vc_manager_farm_script():
         def remove_js(self):
             return "element.style.opacity = '0';"
 
+
     @cui_new(type="callable", name="SessionHistoryModal")
     class SessionHistoryModal:
         _init_params = ["self", "title", "sessions_json", "total_vc_time", "onClear", "onClose"]
@@ -2492,6 +2620,7 @@ def vc_manager_farm_script():
         def remove_js(self):
             return "element.style.opacity = '0';"
 
+
     @cui_new(type="callable", name="ParticipantProfileModal")
     class ParticipantProfileModal:
         _init_params = ["self", "profile_json", "onClose"]
@@ -2588,6 +2717,7 @@ def vc_manager_farm_script():
         def remove_js(self):
             return "element.style.opacity = '0';"
 
+
     @cui_new(type="callable", name="UpdateAvailableModal")
     class UpdateAvailableModal:
         _init_params = ["self", "current_version", "latest_version", "project_url"]
@@ -2617,6 +2747,158 @@ def vc_manager_farm_script():
             element.querySelectorAll('[data-cui-close]').forEach(button => {
                 button.addEventListener('click', () => element.remove());
             });
+            """
+
+        def remove_js(self):
+            return "element.style.opacity = '0';"
+
+    @cui_new(type="callable", name="AnalyticsModal")
+    class AnalyticsModal:
+        _init_params = ["self", "analytics_json", "onClose"]
+
+        def __init__(self, analytics_json=None, onClose=None):
+            self.funcs = [onClose]
+            self.html = """
+                <div style="position:fixed;inset:0;width:100vw;height:100vh;z-index:999999;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,.72);backdrop-filter:blur(6px);">
+                    <style>
+                        .vc-an-card{width:min(640px,95vw);max-height:86vh;display:flex;flex-direction:column;gap:14px;padding:20px;border-radius:14px;background:#161820;border:1px solid rgba(255,255,255,.1);box-shadow:0 24px 60px rgba(0,0,0,.55);color:#f2f3f5;overflow:hidden;box-sizing:border-box;font-family:inherit;}
+                        .vc-an-head{display:flex;align-items:center;justify-content:space-between;gap:12px;}
+                        .vc-an-title{font-size:17px;font-weight:700;margin:0;}
+                        .vc-an-sub{font-size:12px;opacity:.68;margin-top:2px;}
+                        .vc-an-close{border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.06);color:#f2f3f5;border-radius:8px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;}
+                        .vc-an-close:hover{background:rgba(255,255,255,.12);}
+                        .vc-an-scroll{overflow-y:auto;display:flex;flex-direction:column;gap:14px;padding-right:4px;}
+                        .vc-an-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;}
+                        .vc-an-kpi{padding:10px 12px;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.07);}
+                        .vc-an-kpi-lbl{font-size:10px;text-transform:uppercase;letter-spacing:.05em;opacity:.62;}
+                        .vc-an-kpi-val{font-size:15px;font-weight:700;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+                        .vc-an-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;}
+                        .vc-an-box{padding:12px;border-radius:10px;background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.07);display:flex;flex-direction:column;gap:8px;}
+                        .vc-an-box h4{margin:0;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;opacity:.75;}
+                        .vc-an-row{display:flex;flex-direction:column;gap:4px;}
+                        .vc-an-row-top{display:flex;justify-content:space-between;gap:8px;font-size:12px;}
+                        .vc-an-row-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;}
+                        .vc-an-row-val{opacity:.72;flex:0 0 auto;font-family:monospace;font-size:11px;}
+                        .vc-an-bar-bg{height:5px;border-radius:99px;background:rgba(255,255,255,.08);overflow:hidden;}
+                        .vc-an-bar-fill{height:100%;border-radius:99px;background:#3b82f6;}
+                        .vc-an-hours{display:grid;grid-template-columns:repeat(24,minmax(0,1fr));gap:3px;align-items:end;height:68px;padding-top:6px;}
+                        .vc-an-hbar{background:#3b82f6;border-radius:3px 3px 0 0;min-height:3px;opacity:.85;transition:opacity .15s;}
+                        .vc-an-hbar:hover{opacity:1;}
+                        .vc-an-hlabels{display:flex;justify-content:space-between;font-size:10px;opacity:.55;font-family:monospace;}
+                        .vc-an-empty{font-size:12px;opacity:.6;padding:6px 0;}
+                        @media (max-width:600px){.vc-an-kpis{grid-template-columns:repeat(2,minmax(0,1fr));}.vc-an-grid{grid-template-columns:1fr;}}
+                    </style>
+                    <div class="vc-an-card">
+                        <div class="vc-an-head">
+                            <div>
+                                <h3 class="vc-an-title">Voice Analytics</h3>
+                                <div class="vc-an-sub" data-an-sub>Tracked voice breakdown</div>
+                            </div>
+                            <button type="button" class="vc-an-close" onclick="${onClose}">Close</button>
+                        </div>
+                        <div class="vc-an-scroll">
+                            <div class="vc-an-kpis" data-an-kpis></div>
+                            <div class="vc-an-box">
+                                <h4>Peak Hours (24h)</h4>
+                                <div class="vc-an-hours" data-an-hours></div>
+                                <div class="vc-an-hlabels"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>23:00</span></div>
+                            </div>
+                            <div class="vc-an-grid">
+                                <div class="vc-an-box"><h4>Top Servers</h4><div data-an-servers></div></div>
+                                <div class="vc-an-box"><h4>Top Channels</h4><div data-an-channels></div></div>
+                            </div>
+                            <div class="vc-an-box">
+                                <h4>Top Shared-VC Friends</h4>
+                                <div data-an-friends></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            """
+
+        def create_js(self):
+            return """
+            try {
+                const stats = JSON.parse(${data.analytics_json});
+                const q = sel => element.querySelector(sel);
+                const fmt = s => {
+                    s = Math.max(0, Math.floor(Number(s) || 0));
+                    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+                    if (h > 0) return `${h}h ${m}m`;
+                    if (m > 0) return `${m}m ${sec}s`;
+                    return `${sec}s`;
+                };
+                const sub = q('[data-an-sub]');
+                if (sub) sub.textContent = `${stats.session_count || 0} sessions · Peak hour: ${stats.peak_hour_label || '-'}`;
+
+                const kpiHost = q('[data-an-kpis]');
+                [
+                    ['Total Time', fmt(stats.total_seconds)],
+                    ['Sessions', String(stats.session_count || 0)],
+                    ['Longest', fmt(stats.longest_seconds)],
+                    ['Average', fmt(stats.average_seconds)]
+                ].forEach(([lbl, val]) => {
+                    const box = document.createElement('div');
+                    box.className = 'vc-an-kpi';
+                    const l = document.createElement('div'); l.className = 'vc-an-kpi-lbl'; l.textContent = lbl;
+                    const v = document.createElement('div'); v.className = 'vc-an-kpi-val'; v.textContent = val;
+                    box.append(l, v);
+                    kpiHost.appendChild(box);
+                });
+
+                const renderBars = (host, items, accent) => {
+                    if (!host) return;
+                    if (!items || !items.length) {
+                        const empty = document.createElement('div');
+                        empty.className = 'vc-an-empty';
+                        empty.textContent = 'No data yet.';
+                        host.appendChild(empty);
+                        return;
+                    }
+                    const maxVal = Math.max(1, ...items.map(i => Number(i.seconds) || 0));
+                    items.forEach(item => {
+                        const row = document.createElement('div');
+                        row.className = 'vc-an-row';
+                        const top = document.createElement('div');
+                        top.className = 'vc-an-row-top';
+                        const name = document.createElement('span');
+                        name.className = 'vc-an-row-name';
+                        name.textContent = item.label || 'Unknown';
+                        const val = document.createElement('span');
+                        val.className = 'vc-an-row-val';
+                        val.textContent = fmt(item.seconds);
+                        top.append(name, val);
+                        const bg = document.createElement('div');
+                        bg.className = 'vc-an-bar-bg';
+                        const fill = document.createElement('div');
+                        fill.className = 'vc-an-bar-fill';
+                        if (accent) fill.style.background = accent;
+                        fill.style.width = `${Math.max(4, Math.round(((Number(item.seconds) || 0) / maxVal) * 100))}%`;
+                        bg.appendChild(fill);
+                        row.append(top, bg);
+                        host.appendChild(row);
+                    });
+                };
+
+                renderBars(q('[data-an-servers]'), stats.top_servers, '#3b82f6');
+                renderBars(q('[data-an-channels]'), stats.top_channels, '#10b981');
+                renderBars(q('[data-an-friends]'), stats.top_friends, '#a855f7');
+
+                const hoursHost = q('[data-an-hours]');
+                const hours = Array.isArray(stats.hours) ? stats.hours : new Array(24).fill(0);
+                const maxH = Math.max(1, ...hours);
+                hours.forEach((sec, hr) => {
+                    const bar = document.createElement('div');
+                    bar.className = 'vc-an-hbar';
+                    const pct = Math.round((sec / maxH) * 100);
+                    bar.style.height = `${Math.max(5, pct)}%`;
+                    bar.title = `${String(hr).padStart(2, '0')}:00 · ${fmt(sec)}`;
+                    hoursHost.appendChild(bar);
+                });
+            } catch (e) { console.error('AnalyticsModal populate error:', e); }
+            element.style.opacity = '0';
+            element.style.transition = 'opacity .16s ease-out';
+            requestAnimationFrame(() => element.style.opacity = '1');
             """
 
         def remove_js(self):
@@ -2653,6 +2935,7 @@ def vc_manager_farm_script():
             "participant_history": {},
             "reconnect_channel": None,
             "presets": {},
+            "watchlist": [],
             "settings": {
                 "auto_disconnect_minutes": None,
                 "leave_when_alone": False,
@@ -2674,8 +2957,12 @@ def vc_manager_farm_script():
             }
         }
 
+    _TOKEN_LOG_RE = re.compile(
+        r"(?:mfa\.[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{20,})"
+    )
+
     def sanitize_log_text(value):
-        """Redact any known primary or managed Discord token before printing."""
+        """Redact known and pattern-matched Discord tokens before printing."""
         text = str(value or "")
         if not text:
             return text
@@ -2696,13 +2983,16 @@ def vc_manager_farm_script():
         for secret in secrets:
             if secret in text:
                 text = text.replace(secret, "[REDACTED_TOKEN]")
-        return text
+        return _TOKEN_LOG_RE.sub("[REDACTED_TOKEN]", text)
 
     def clean_token_input(raw_value):
-        """Strip quotes, whitespace, and zero-width characters from a pasted token."""
+        """Strip quotes, backticks, header labels, whitespace, and invisible characters."""
         text = str(raw_value or "")
         text = re.sub(r"[\u200b-\u200f\u202a-\u202e\ufeff]", "", text)
-        text = text.strip().strip('"').strip("'").strip()
+        text = text.strip()
+        if text.lower().startswith("authorization:"):
+            text = text.split(":", 1)[1].strip()
+        text = text.strip("`\"' \t\r\n")
         return text
 
     def backup_broken_file(path):
@@ -2756,6 +3046,12 @@ def vc_manager_farm_script():
                                 for name, entry in presets.items()
                                 if str(name).strip() and isinstance(entry, dict)
                             }
+                        watchlist = data.get("watchlist", [])
+                        if isinstance(watchlist, list):
+                            base["watchlist"] = sorted({
+                                str(uid).strip() for uid in watchlist
+                                if str(uid).strip().isdigit()
+                            })
                         saved_channel = data.get("reconnect_channel")
                         if isinstance(saved_channel, dict) and str(saved_channel.get("guild_id", "")).isdigit() and str(saved_channel.get("channel_id", "")).isdigit():
                             base["reconnect_channel"] = {
@@ -2951,6 +3247,10 @@ def vc_manager_farm_script():
     is_leave_when_alone = False
     _primary_stream_pending_until = 0.0
     _last_anti_move_at = 0.0
+    watchlist_ids = set()
+    last_watchlist_sighting = None
+    sniper_target = None
+    bulk_import_requests = {}
     selected_server_id = None
     selected_channel_id = None
     selected_token_id = None
@@ -3142,6 +3442,8 @@ def vc_manager_farm_script():
                     except Exception:
                         payload = None
                     if response.status == 200 and isinstance(payload, dict) and payload.get("id"):
+                        if payload.get("bot"):
+                            return False, None, "Bot tokens are not supported. Paste a Discord user account token."
                         return True, payload, ""
                     if response.status == 401:
                         return False, None, (
@@ -3459,7 +3761,7 @@ def vc_manager_farm_script():
                         self._set_status("Request timed out", f"Discord did not answer while trying to {operation}. Check the connection and try again.")
                 except aiohttp.ClientError as error:
                     if attempt + 1 >= attempts:
-                        print(f"[VC Manager] {self.name} API transport error: {type(error).__name__}: {error}", type_="ERROR")
+                        print(f"[VC Manager] {self.name} API transport error: {type(error).__name__}: {sanitize_log_text(error)}", type_="ERROR")
                         self._set_status("Network error", f"Nighty could not {operation}. Check the connection, VPN, or firewall.")
                 if attempt + 1 < attempts:
                     await asyncio.sleep(2 + attempt * 2)
@@ -3604,7 +3906,7 @@ def vc_manager_farm_script():
             except TimeoutError:
                 return "Discord did not answer the channel check. Check your connection and try again."
             except Exception as e:
-                print(f"[VC Manager] Could not check channel access for {self.name}: {e}", type_="ERROR")
+                print(f"[VC Manager] Could not check channel access for {self.name}: {sanitize_log_text(e)}", type_="ERROR")
                 return "The channel check failed. Open the Nighty console for the technical error."
             return ""
 
@@ -3861,6 +4163,14 @@ def vc_manager_farm_script():
 
                 if self.ws is None:
                     raise connection_error or ConnectionError("Discord Gateway connection failed")
+
+                if self._closing or runtime_state.get("closed", False):
+                    try:
+                        await self.ws.close(code=4000)
+                    except Exception:
+                        pass
+                    self.ws = None
+                    return False
 
                 self._gateway_generation += 1
                 gateway_generation = self._gateway_generation
@@ -4119,7 +4429,7 @@ def vc_manager_farm_script():
                 should_reconnect = False
                 raise
             except Exception as e:
-                print(f"[VC Manager] Gateway loop terminated for {self.name}: {e}", type_="ERROR")
+                print(f"[VC Manager] Gateway loop terminated for {self.name}: {sanitize_log_text(e)}", type_="ERROR")
                 if not self.last_error:
                     self._set_status("Gateway failed", "The account lost its Discord connection. VC Manager will retry it.")
             finally:
@@ -4251,7 +4561,7 @@ def vc_manager_farm_script():
             try:
                 await self.ws.send_json(payload)
             except Exception as e:
-                print(f"[VC Manager] Voice join packet failed for {self.name}: {e}", type_="ERROR")
+                print(f"[VC Manager] Voice join packet failed for {self.name}: {sanitize_log_text(e)}", type_="ERROR")
                 self._set_status("Join failed", "Could not send the voice join request. Reconnect the account and try again.")
                 return False
 
@@ -4415,7 +4725,7 @@ def vc_manager_farm_script():
                     self.desired_streaming,
                     self.desired_camera,
                 ) = old_desired_state
-                print(f"[VC Manager] Voice control update failed for {self.name}: {e}", type_="ERROR")
+                print(f"[VC Manager] Voice control update failed for {self.name}: {sanitize_log_text(e)}", type_="ERROR")
                 self._set_status("Control failed", "Discord rejected this account's voice control update.")
                 return False
 
@@ -4467,7 +4777,7 @@ def vc_manager_farm_script():
                     }
                 })
             except Exception as e:
-                print(f"[VC Manager] Voice leave packet failed for {self.name}: {e}", type_="ERROR")
+                print(f"[VC Manager] Voice leave packet failed for {self.name}: {sanitize_log_text(e)}", type_="ERROR")
                 self._set_status("Leave failed", "Could not send the disconnect request. Restart Nighty if the account still appears connected.")
                 return False
             self._finish_voice_session("Left")
@@ -4894,6 +5204,7 @@ def vc_manager_farm_script():
             })
         return sessions
 
+
     def get_primary_session_history(include_live=True):
         sessions = [
             dict(session) for session in load_data().get("sessions", [])
@@ -4913,6 +5224,84 @@ def vc_manager_farm_script():
                 "reason": "Active",
             })
         return sessions
+
+    def compute_voice_analytics():
+        """Compute top servers, channels, shared friends, and 24h peak hours."""
+        data = load_data()
+        sessions = get_primary_session_history(include_live=True)
+        guild_totals = {}
+        channel_totals = {}
+        hour_buckets = [0.0] * 24
+        durations = []
+
+        for session in sessions:
+            try:
+                dur = max(0.0, float(session.get("duration_seconds", 0) or 0))
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(dur):
+                continue
+            durations.append(dur)
+            g_name = str(session.get("guild_name") or "Unknown Server")
+            c_name = str(session.get("channel_name") or "Voice Channel")
+            guild_totals[g_name] = guild_totals.get(g_name, 0.0) + dur
+            c_key = f"#{c_name} ({g_name})"
+            channel_totals[c_key] = channel_totals.get(c_key, 0.0) + dur
+            start_raw = session.get("start_time")
+            if start_raw:
+                try:
+                    dt = datetime.fromisoformat(str(start_raw).replace("Z", "+00:00"))
+                    hour_buckets[dt.hour] += dur
+                except (TypeError, ValueError):
+                    pass
+
+        friend_totals = {}
+        for uid, entry in (data.get("participant_history") or {}).items():
+            if not isinstance(entry, dict):
+                continue
+            f_name = str(entry.get("name") or f"User {uid}")
+            total_shared = 0.0
+            for item in entry.get("sessions", []):
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    d = max(0.0, float(item.get("duration_seconds", 0) or 0))
+                    if math.isfinite(d):
+                        total_shared += d
+                except (TypeError, ValueError):
+                    pass
+            if total_shared > 0:
+                friend_totals[f_name] = friend_totals.get(f_name, 0.0) + total_shared
+
+        total_seconds = sum(durations)
+        longest_seconds = max(durations, default=0.0)
+        average_seconds = (total_seconds / len(durations)) if durations else 0.0
+        peak_hour = max(range(24), key=lambda h: hour_buckets[h]) if any(hour_buckets) else None
+        peak_label = f"{peak_hour:02d}:00" if peak_hour is not None else "-"
+
+        top_servers = [
+            {"label": name, "seconds": sec}
+            for name, sec in sorted(guild_totals.items(), key=lambda kv: kv[1], reverse=True)[:5]
+        ]
+        top_channels = [
+            {"label": name, "seconds": sec}
+            for name, sec in sorted(channel_totals.items(), key=lambda kv: kv[1], reverse=True)[:5]
+        ]
+        top_friends = [
+            {"label": name, "seconds": sec}
+            for name, sec in sorted(friend_totals.items(), key=lambda kv: kv[1], reverse=True)[:6]
+        ]
+        return {
+            "total_seconds": total_seconds,
+            "session_count": len(durations),
+            "longest_seconds": longest_seconds,
+            "average_seconds": average_seconds,
+            "peak_hour_label": peak_label,
+            "hours": hour_buckets,
+            "top_servers": top_servers,
+            "top_channels": top_channels,
+            "top_friends": top_friends,
+        }
 
     def get_bot_ws(guild_id=None):
         if hasattr(bot, "_get_websocket"):
@@ -5252,6 +5641,7 @@ def vc_manager_farm_script():
         nonlocal active_channel, reconnect_target, intentional_disconnect
         nonlocal is_muted, is_deafened, is_streaming, is_camera_on
         nonlocal _last_anti_move_at, _primary_stream_pending_until
+        nonlocal last_watchlist_sighting, sniper_target
 
         if runtime_state.get("closed"):
             return
@@ -5404,10 +5794,55 @@ def vc_manager_farm_script():
 
         # 2. OTHER MEMBER UPDATES
         cur = get_current_voice_channel()
+        before_ch = getattr(before, "channel", None) if before else None
+        after_ch = getattr(after, "channel", None) if after else None
+
+        # Channel Capacity Sniper: auto-join the instant a slot opens in the sniped channel.
+        if (
+            sniper_target
+            and before_ch
+            and str(before_ch.id) == str(sniper_target.get("channel_id") or "")
+            and (not after_ch or str(after_ch.id) != str(before_ch.id))
+        ):
+            limit = int(getattr(before_ch, "user_limit", 0) or 0)
+            members_now = len(getattr(before_ch, "members", []) or [])
+            if limit == 0 or members_now < limit:
+                sniped = dict(sniper_target)
+                sniper_target = None
+                try:
+                    update_watchlist_sniper_ui()
+                except (NameError, RuntimeError):
+                    pass
+                if await connect(sniped["guild_id"], sniped["channel_id"]):
+                    tab.toast("Channel sniped", f"Slot opened in #{sniped['channel_name']}. Joining now.", "SUCCESS")
+                return
+
+        # Watchlist Alerts: toast when any watched user enters or switches voice channels.
+        if (
+            watchlist_ids
+            and str(member.id) in watchlist_ids
+            and after_ch
+            and (not before_ch or str(before_ch.id) != str(after_ch.id))
+        ):
+            display = str(getattr(member, "display_name", getattr(member, "name", "User")))
+            g_name = str(getattr(getattr(after_ch, "guild", None), "name", "Server"))
+            last_watchlist_sighting = {
+                "user_id": str(member.id),
+                "name": display,
+                "guild_id": str(after_ch.guild.id),
+                "guild_name": g_name,
+                "channel_id": str(after_ch.id),
+                "channel_name": str(after_ch.name),
+            }
+            try:
+                update_watchlist_sniper_ui()
+            except (NameError, RuntimeError):
+                pass
+            tab.toast(f"Watchlist: {display}", f"Joined #{after_ch.name} in {g_name}.", "INFO")
 
         # Auto-follow can connect a disconnected primary account.
         if is_auto_follow and follow_target_id and str(member.id) == str(follow_target_id):
-            target_channel = getattr(after, "channel", None) if after else None
+            target_channel = after_ch
             if target_channel and (not cur or target_channel.id != cur.id):
                 await connect(target_channel.guild.id, target_channel.id)
                 return
@@ -6389,12 +6824,12 @@ def vc_manager_farm_script():
 
         @vc_group.command(
             name="alts",
-            description="Monitor or control all managed alt accounts",
-            describe={"action": "Check status, join all, leave all, or reconnect all managed accounts"}
+            description="Monitor, verify, or control all managed alt accounts",
+            describe={"action": "Status, join all, leave all, reconnect all, or health-check all tokens"}
         )
         async def slash_vc_alts(
             ctx,
-            action: Literal["status", "join_all", "leave_all", "reconnect_all"] = "status",
+            action: Literal["status", "join_all", "leave_all", "reconnect_all", "check_all"] = "status",
         ):
             if not await slash_owner_only(ctx):
                 return
@@ -6464,6 +6899,31 @@ def vc_manager_farm_script():
                 ok_count = sum(r is True for r in results)
                 update_token_table_rows()
                 await ctx.send_v2("Managed Accounts", f"Reconnected **{ok_count} / {len(clients_list)}** gateways.")
+                return
+
+            if action == "check_all":
+                clients_list = list(token_clients.values())
+                healthy = 0
+                flagged_lines = []
+                for idx, client in enumerate(clients_list):
+                    if idx > 0:
+                        await asyncio.sleep(0.35)
+                    ok, _, err = await verify_discord_token(client.token)
+                    if ok:
+                        healthy += 1
+                        client._terminal_failure = False
+                    else:
+                        if "rejected this token" in err.lower():
+                            client._terminal_failure = True
+                            client._set_status("Token rejected", err)
+                        else:
+                            client._set_status("Check failed", err)
+                        flagged_lines.append(f"- **{client.name}**: {err}")
+                update_token_table_rows()
+                summary = f"**Healthy:** {healthy} / {len(clients_list)}"
+                if flagged_lines:
+                    summary += "\n\n**Flagged:**\n" + "\n".join(flagged_lines)
+                await ctx.send_v2("Token Health Check", summary)
 
         @vc_group.command(
             name="lock",
@@ -6655,6 +7115,161 @@ def vc_manager_farm_script():
             except Exception:
                 pass
 
+        @vc_group.command(
+            name="watch",
+            description="Track Discord user IDs and get notified when they join voice",
+            describe={
+                "action": "List, add, remove, or join the last sighted watched user",
+                "user_id": "Numeric Discord user ID (for add or remove)"
+            }
+        )
+        async def slash_vc_watch(
+            ctx,
+            action: Literal["list", "add", "remove", "join"] = "list",
+            user_id: str = "",
+        ):
+            if not await slash_owner_only(ctx):
+                return
+            if action == "list":
+                if not watchlist_ids:
+                    return await ctx.send_v2("Watchlist", "No users on your watchlist. Run `/vc watch add <user_id>`.")
+                lines = [f"- `{uid}`" for uid in sorted(watchlist_ids)]
+                if last_watchlist_sighting:
+                    lines.append(
+                        f"\n**Last sighted:** {last_watchlist_sighting['name']} in "
+                        f"{format_channel_name(last_watchlist_sighting['channel_name'])} (**{last_watchlist_sighting['guild_name']}**)"
+                    )
+                return await ctx.send_v2("Watchlist", "\n".join(lines))
+
+            if action == "join":
+                if not last_watchlist_sighting:
+                    return await ctx.error("No watched user has been sighted yet.")
+                target = dict(last_watchlist_sighting)
+                if await connect(target["guild_id"], target["channel_id"]):
+                    await sync_voice_state(update_ui=True)
+                    return await ctx.send_v2(
+                        "Watchlist Join",
+                        f"Joining **{target['name']}** in {format_channel_name(target['channel_name'])}.",
+                    )
+                return await ctx.error(f"Could not join {format_channel_name(target['channel_name'])}.")
+
+            uid = re.sub(r"\D", "", str(user_id or ""))
+            if not uid:
+                return await ctx.error("Provide a valid Discord user ID.")
+
+            if action == "add":
+                watchlist_ids.add(uid)
+                data = load_data()
+                data["watchlist"] = sorted(watchlist_ids)
+                save_data(data)
+                update_watchlist_sniper_ui()
+                return await ctx.send_v2("Watchlist", f"Added `{uid}` to your watchlist.")
+
+            if action == "remove":
+                if uid not in watchlist_ids:
+                    return await ctx.error(f"`{uid}` is not on your watchlist.")
+                watchlist_ids.discard(uid)
+                data = load_data()
+                data["watchlist"] = sorted(watchlist_ids)
+                save_data(data)
+                update_watchlist_sniper_ui()
+                return await ctx.send_v2("Watchlist", f"Removed `{uid}` from your watchlist.")
+
+        @vc_group.command(
+            name="snipe",
+            description="Auto-join a full voice channel the instant a slot opens, or pass 'off'",
+            describe={"channel": "Voice channel ID or name, or 'off' to cancel"}
+        )
+        async def slash_vc_snipe(ctx, channel: str = "off"):
+            nonlocal sniper_target
+            if not await slash_owner_only(ctx):
+                return
+            raw = str(channel or "").strip()
+            if raw.lower() in ("", "off", "cancel", "stop", "none"):
+                if not sniper_target:
+                    return await ctx.send_v2("Channel Sniper", "No active channel snipe.")
+                old_name = sniper_target["channel_name"]
+                sniper_target = None
+                update_watchlist_sniper_ui()
+                return await ctx.send_v2("Channel Sniper", f"Cancelled snipe on {format_channel_name(old_name)}.")
+
+            target = find_voice_channel(raw, getattr(ctx.interaction, "guild", None))
+            if not target or not getattr(target, "guild", None):
+                return await ctx.error(f"Could not find voice channel `{raw}`.")
+            limit = int(getattr(target, "user_limit", 0) or 0)
+            members_now = len(getattr(target, "members", []) or [])
+            if limit == 0 or members_now < limit:
+                if await connect(target.guild.id, target.id):
+                    await sync_voice_state(update_ui=True)
+                    return await ctx.send_v2(
+                        "Slot Already Open",
+                        f"Joined {format_channel_name(target.name)} ({members_now}/{limit or '∞'}) right away.",
+                    )
+                return await ctx.error("Discord rejected the voice join request.")
+
+            sniper_target = {
+                "guild_id": str(target.guild.id),
+                "channel_id": str(target.id),
+                "channel_name": str(target.name),
+            }
+            update_watchlist_sniper_ui()
+            await ctx.send_v2(
+                "Channel Sniper Armed",
+                f"Watching {format_channel_name(target.name)} ({members_now}/{limit}) in **{target.guild.name}**. Joining the instant a slot opens.",
+            )
+
+        if app_commands_api is not None and hasattr(slash_vc_snipe, "autocomplete"):
+            try:
+                @slash_vc_snipe.autocomplete("channel")
+                async def slash_vc_snipe_autocomplete(interaction, current: str):
+                    query = str(current or "").strip().casefold()
+                    choices = []
+                    if not query or query in "off":
+                        choices.append(app_commands_api.Choice(name="Cancel active snipe (off)", value="off"))
+                    for guild in list(getattr(bot, "guilds", [])):
+                        g_name = str(getattr(guild, "name", "Server"))
+                        for ch in list(getattr(guild, "voice_channels", [])):
+                            c_name = str(getattr(ch, "name", "Voice"))
+                            c_id = str(getattr(ch, "id", ""))
+                            if query and query not in f"{c_name} {g_name} {c_id}".casefold():
+                                continue
+                            count = len(getattr(ch, "members", []))
+                            limit = int(getattr(ch, "user_limit", 0) or 0)
+                            cap = str(limit) if limit > 0 else "∞"
+                            tag = " [FULL]" if limit > 0 and count >= limit else ""
+                            label = f"#{c_name} ({count}/{cap}){tag} - {g_name}"[:100]
+                            choices.append(app_commands_api.Choice(name=label, value=c_id))
+                            if len(choices) >= 25:
+                                return choices
+                    return choices
+            except Exception:
+                pass
+
+        @vc_group.command(name="analytics", description="Show top servers, channels, peak hours, and top shared-VC friends")
+        async def slash_vc_analytics(ctx):
+            if not await slash_owner_only(ctx):
+                return
+            stats = compute_voice_analytics()
+            servers = "\n".join(
+                f"- **{item['label']}**: {format_duration(item['seconds'])}"
+                for item in stats["top_servers"]
+            ) or "No data yet."
+            channels = "\n".join(
+                f"- {item['label']}: {format_duration(item['seconds'])}"
+                for item in stats["top_channels"]
+            ) or "No data yet."
+            friends = "\n".join(
+                f"- **{item['label']}**: {format_duration(item['seconds'])}"
+                for item in stats["top_friends"]
+            ) or "No shared sessions yet."
+            await ctx.send_v2(
+                "Voice Analytics",
+                f"**Total:** {format_duration(stats['total_seconds'])} across **{stats['session_count']}** sessions · **Peak Hour:** `{stats['peak_hour_label']}`\n\n"
+                f"**Top Servers**\n{servers}\n\n"
+                f"**Top Channels**\n{channels}\n\n"
+                f"**Top Shared-VC Friends**\n{friends}",
+            )
+
         @vc_group.command(name="help", description="Show all VC Manager slash commands")
         async def slash_vc_help(ctx):
             if not await slash_owner_only(ctx):
@@ -6667,15 +7282,18 @@ def vc_manager_farm_script():
                 "`/vc deafen state:<enable|disable>`: Set audio deafen\n"
                 "`/vc stream state:<enable|disable>`: Set screen share\n"
                 "`/vc camera state:<enable|disable>`: Set camera state\n"
-                "`/vc alts action:<status|join_all|leave_all|reconnect_all>`: Manage alt accounts\n"
+                "`/vc alts action:<status|join_all|leave_all|reconnect_all|check_all>`: Manage & check alt accounts\n"
                 "`/vc lock state:<enable|disable>`: Snap back if dragged out of channel\n"
                 "`/vc follow user_id:<id|off>`: Follow a user between voice channels\n"
+                "`/vc watch action:<list|add|remove|join>`: Track users entering voice\n"
+                "`/vc snipe channel:<channel|off>`: Auto-join a full channel when a slot opens\n"
                 "`/vc timer minutes:<0-120>`: Set or clear disconnect timer\n"
                 "`/vc preset action:<list|save|load|delete>`: Manage quick voice presets\n"
                 "`/vc list`: List channel participants\n"
                 "`/vc history page:<number>`: Browse saved sessions with buttons\n"
                 "`/vc status`: Show connection details\n"
                 "`/vc stats`: Show tracked voice usage statistics\n"
+                "`/vc analytics`: Top servers, channels, peak hours, and VC friends\n"
                 "`/vc settings`: View or update response settings"
             )
             await ctx.send_v2(
@@ -6781,6 +7399,7 @@ def vc_manager_farm_script():
     modal_btn_group = status_card.create_group(type="columns", gap=2)
     details_btn = modal_btn_group.create_ui_element(UI.Button, label="Channel Details", variant="bordered", color="default")
     logs_btn = modal_btn_group.create_ui_element(UI.Button, label="Session Logs", variant="bordered", color="default")
+    analytics_btn = modal_btn_group.create_ui_element(UI.Button, label="Analytics", variant="bordered", color="primary")
 
     ui_refs["status_text"] = status_text
     ui_refs["guild_name_text"] = guild_name_text
@@ -6875,6 +7494,20 @@ def vc_manager_farm_script():
         on_change=handle_timer_slider
     )
     apply_timer_btn = timer_group.create_ui_element(UI.Button, label="Save timer", variant="solid", color="primary")
+
+    watch_sniper_page = automation_pager_page.create_group(type="rows", gap=2, full_width=True)
+    watch_sniper_page.create_ui_element(UI.Text, content="Watchlist & Sniper", size="lg", weight="bold")
+    watch_user_input = watch_sniper_page.create_ui_element(
+        UI.Input, label="Watchlist User ID", placeholder="Discord User ID to track...", full_width=True
+    )
+    watch_btn_group = watch_sniper_page.create_group(type="columns", gap=2)
+    watch_add_btn = watch_btn_group.create_ui_element(UI.Button, label="Watch", variant="solid", color="primary")
+    watch_remove_btn = watch_btn_group.create_ui_element(UI.Button, label="Unwatch", variant="bordered", color="default")
+    watch_join_btn = watch_btn_group.create_ui_element(UI.Button, label="Join Sighted", variant="bordered", color="success", disabled=True)
+    snipe_btn = watch_btn_group.create_ui_element(UI.Button, label="Snipe VC", variant="bordered", color="danger")
+    watch_sniper_status = watch_sniper_page.create_ui_element(
+        UI.Text, content="Watching 0 users · Sniper: Off", size="sm"
+    )
     automation_pager.build()
 
     ui_refs["reconnect_toggle"] = reconnect_toggle
@@ -6884,6 +7517,10 @@ def vc_manager_farm_script():
     ui_refs["follow_toggle"] = follow_toggle
     ui_refs["follow_target_input"] = follow_target_input
     ui_refs["timer_slider"] = timer_slider
+    ui_refs["watch_user_input"] = watch_user_input
+    ui_refs["watch_join_btn"] = watch_join_btn
+    ui_refs["snipe_btn"] = snipe_btn
+    ui_refs["watch_sniper_status"] = watch_sniper_status
 
     # Command & Presets Card
     command_settings = get_slash_response_settings()
@@ -6994,7 +7631,24 @@ def vc_manager_farm_script():
     apply_all_controls_btn = token_bulk_actions.create_ui_element(
         UI.Button, label="Apply Controls", variant="solid", color="primary"
     )
+    check_all_tokens_btn = token_bulk_actions.create_ui_element(
+        UI.Button, label="Check All", variant="bordered", color="default"
+    )
     disc_all_btn = token_bulk_actions.create_ui_element(UI.Button, label="Leave All", variant="solid", color="danger")
+
+    token_import_page = token_pager_page.create_group(type="rows", gap=2, full_width=True)
+    token_import_page.create_ui_element(UI.Text, content="Bulk Token Import", size="lg", weight="bold")
+    token_import_page.create_ui_element(
+        UI.Text,
+        content="Paste one token per line (or Label:token). Validated before saving.",
+        size="sm",
+    )
+    bulk_import_form_id = f"vc-bulk-import-form-{id(token_import_page)}"
+    token_import_page.create_ui_element(
+        UI.BulkTokenImportForm,
+        form_id=bulk_import_form_id,
+        on_import=lambda payload: (safe_create_task(handle_bulk_import_tokens(payload)), None)[1],
+    )
     token_pager.build()
 
 
@@ -8303,12 +8957,16 @@ def vc_manager_farm_script():
         if not presets:
             ui_refs["preset_select"].items = [{"id": "none", "title": "No presets saved"}]
             ui_refs["preset_select"].selected_items = ["none"]
+            ui_refs["preset_load_btn"].disabled = True
+            ui_refs["preset_delete_btn"].disabled = True
             return
         items = []
         for p_name, entry in presets.items():
             ch_name = str(entry.get("channel_name") or "Channel")
             items.append({"id": p_name, "title": f"{p_name} (#{ch_name})"})
         ui_refs["preset_select"].items = items
+        ui_refs["preset_load_btn"].disabled = False
+        ui_refs["preset_delete_btn"].disabled = False
         valid_ids = {item["id"] for item in items}
         current_sel = select_name or selected_item_id(ui_refs["preset_select"].selected_items)
         if current_sel in valid_ids:
@@ -8367,6 +9025,14 @@ def vc_manager_farm_script():
             if not await connect(entry["guild_id"], entry["channel_id"]):
                 tab.toast("Preset failed", f"Could not join #{entry.get('channel_name', 'channel')}.", "ERROR")
                 return
+            data = load_data()
+            data["settings"].update({
+                "muted": is_muted,
+                "deafened": is_deafened,
+                "streaming": is_streaming,
+                "camera_on": is_camera_on,
+            })
+            save_data(data)
             if is_streaming:
                 schedule_primary_stream_start(entry["guild_id"], entry["channel_id"])
             await sync_voice_state(update_ui=True)
@@ -8437,6 +9103,111 @@ def vc_manager_farm_script():
             onClose=lambda: None
         )
 
+    def handle_open_analytics():
+        stats = compute_voice_analytics()
+        tab.analyticsmodal(
+            analytics_json=json.dumps(json.dumps(stats, ensure_ascii=False)),
+            onClose=lambda: None,
+            allow_outside_click=True,
+        )
+
+    def update_watchlist_sniper_ui():
+        status_node = ui_refs.get("watch_sniper_status")
+        join_btn = ui_refs.get("watch_join_btn")
+        snipe_button = ui_refs.get("snipe_btn")
+        watch_text = f"Watching {len(watchlist_ids)} user{'s' if len(watchlist_ids) != 1 else ''}"
+        if last_watchlist_sighting:
+            watch_text += f" · Last: {last_watchlist_sighting['name']} (#{last_watchlist_sighting['channel_name']})"
+        snipe_text = f"Sniper: #{sniper_target['channel_name']}" if sniper_target else "Sniper: Off"
+        if status_node:
+            status_node.content = f"{watch_text} · {snipe_text}"
+        if join_btn:
+            join_btn.disabled = last_watchlist_sighting is None
+        if snipe_button:
+            snipe_button.label = "Cancel Snipe" if sniper_target else "Snipe VC"
+
+    async def handle_watch_add():
+        raw = str(ui_refs["watch_user_input"].value or "").strip()
+        uid = re.sub(r"\D", "", raw)
+        if not uid:
+            tab.toast("User ID required", "Enter a numeric Discord User ID to watch.", "ERROR")
+            return
+        if uid in watchlist_ids:
+            tab.toast("Already watching", f"User {uid} is already on your watchlist.", "INFO")
+            return
+        watchlist_ids.add(uid)
+        data = load_data()
+        data["watchlist"] = sorted(watchlist_ids)
+        if not save_data(data):
+            watchlist_ids.discard(uid)
+            tab.toast("Watchlist not saved", "Nighty could not save the watchlist.", "ERROR")
+            return
+        ui_refs["watch_user_input"].value = ""
+        update_watchlist_sniper_ui()
+        tab.toast("Watchlist updated", f"Now watching user {uid}.", "SUCCESS")
+
+    async def handle_watch_remove():
+        raw = str(ui_refs["watch_user_input"].value or "").strip()
+        uid = re.sub(r"\D", "", raw)
+        if not uid:
+            tab.toast("User ID required", "Enter the Discord User ID to remove.", "ERROR")
+            return
+        if uid not in watchlist_ids:
+            tab.toast("Not on watchlist", f"User {uid} is not in your watchlist.", "INFO")
+            return
+        watchlist_ids.discard(uid)
+        data = load_data()
+        data["watchlist"] = sorted(watchlist_ids)
+        save_data(data)
+        ui_refs["watch_user_input"].value = ""
+        update_watchlist_sniper_ui()
+        tab.toast("Watchlist updated", f"Removed user {uid} from watchlist.", "SUCCESS")
+
+    async def handle_watch_join():
+        if not last_watchlist_sighting:
+            tab.toast("No sighting yet", "Wait for a watched user to join a voice channel.", "INFO")
+            return
+        target = dict(last_watchlist_sighting)
+        if await connect(target["guild_id"], target["channel_id"]):
+            await sync_voice_state(update_ui=True)
+            tab.toast("Joining watched user", f"Joining {target['name']} in #{target['channel_name']}.", "SUCCESS")
+        else:
+            tab.toast("Join failed", f"Could not join #{target['channel_name']}.", "ERROR")
+
+    async def handle_snipe_toggle():
+        nonlocal sniper_target
+        if sniper_target:
+            old_name = sniper_target["channel_name"]
+            sniper_target = None
+            update_watchlist_sniper_ui()
+            tab.toast("Sniper cancelled", f"Stopped sniping #{old_name}.", "INFO")
+            return
+        direct_id = (ui_refs["direct_channel_input"].value or "").strip()
+        ch_id = direct_id or selected_item_id(ui_refs["channel_select"].selected_items)
+        if not ch_id or not str(ch_id).isdigit():
+            tab.toast("Select a channel", "Pick a voice channel or enter its ID first.", "ERROR")
+            return
+        ch = bot.get_channel(int(ch_id))
+        if not is_voice_channel(ch):
+            tab.toast("Invalid channel", "Select an accessible voice channel to snipe.", "ERROR")
+            return
+        limit = int(getattr(ch, "user_limit", 0) or 0)
+        members_now = len(getattr(ch, "members", []) or [])
+        if limit == 0 or members_now < limit:
+            if await connect(ch.guild.id, ch.id):
+                await sync_voice_state(update_ui=True)
+                tab.toast("Slot already open", f"Joined #{ch.name} right away.", "SUCCESS")
+            else:
+                tab.toast("Join failed", f"Could not join #{ch.name}.", "ERROR")
+            return
+        sniper_target = {
+            "guild_id": str(ch.guild.id),
+            "channel_id": str(ch.id),
+            "channel_name": str(ch.name),
+        }
+        update_watchlist_sniper_ui()
+        tab.toast("Sniper armed", f"Waiting for an open slot in #{ch.name} ({members_now}/{limit}).", "SUCCESS")
+
     async def apply_channel_status(status, clear=False):
         button = clear_channel_status_btn if clear else set_channel_status_btn
         button.loading = True
@@ -8486,6 +9257,7 @@ def vc_manager_farm_script():
 
     async def handle_add_token(payload=None, *_args, **_kwargs):
         account_saved = False
+        form_error = ""
         request_id = ""
         should_finish = True
         try:
@@ -8511,44 +9283,48 @@ def vc_manager_farm_script():
             name_value = form_input_text(callback_data.get("name"))
             tok = clean_token_input(token_value)
             if tok.lower().startswith(("bot ", "bearer ")):
-                tab.toast("Invalid token format", "Paste a Discord user token, not a Bot or Bearer prefix.", "ERROR")
+                form_error = "Paste a Discord user token without a Bot or Bearer prefix."
+                tab.toast("Invalid token format", form_error, "ERROR")
                 return
 
             if not tok:
-                tab.toast("Token missing", "Paste the account token before pressing Add Account.", "ERROR")
+                form_error = "Paste the account token before pressing Add Account."
+                tab.toast("Token missing", form_error, "ERROR")
                 return
             if any(character.isspace() or ord(character) < 32 or ord(character) > 126 for character in tok):
-                tab.toast("Invalid characters", "Copy the raw token only. Remove quotes, labels, and spaces.", "ERROR")
+                form_error = "Copy the raw token without spaces, quotes, or labels."
+                tab.toast("Invalid characters", form_error, "ERROR")
                 return
 
             data = load_tokens()
             if data.get("_load_error"):
-                tab.toast("Token file is broken", data["_load_error"], "ERROR")
+                form_error = data["_load_error"]
+                tab.toast("Token file is broken", form_error, "ERROR")
                 return
             if any(isinstance(item, dict) and str(item.get("token", "")).strip() == tok for item in data.get("tokens", [])):
-                tab.toast("Account already added", "Managed Accounts already contains this token.", "ERROR")
+                form_error = "Managed Accounts already contains this token."
+                tab.toast("Account already added", form_error, "ERROR")
                 return
 
             # Verify token with Discord before saving so invalid tokens never pollute storage.
             verified, user_info, verify_error = await verify_discord_token(tok)
             if not verified:
+                form_error = verify_error
                 tab.toast("Token rejected", verify_error, "ERROR")
                 return
 
             verified_user_id = str(user_info.get("id") or "")
             primary_id = str(getattr(getattr(bot, "user", None), "id", "") or "")
             if verified_user_id and primary_id and verified_user_id == primary_id:
-                tab.toast(
-                    "Primary account",
-                    "This token belongs to your active Nighty account. Control it from the main panel instead.",
-                    "ERROR",
-                )
+                form_error = "This token belongs to your active Nighty account."
+                tab.toast("Primary account", form_error, "ERROR")
                 return
             if verified_user_id and any(
                 getattr(existing, "user_id", None) == verified_user_id
                 for existing in token_clients.values()
             ):
-                tab.toast("Account already added", "This Discord account is already in Managed Accounts.", "ERROR")
+                form_error = "This Discord account is already in Managed Accounts."
+                tab.toast("Account already added", form_error, "ERROR")
                 return
 
             discord_name = str(user_info.get("global_name") or user_info.get("username") or "").strip()
@@ -8564,42 +9340,47 @@ def vc_manager_farm_script():
                 "stay_connected": False,
             })
             if not save_tokens(data):
-                tab.toast("Could not save account", f"Nighty could not write {TOKENS_DATA_PATH.name}. Check folder permissions and free disk space.", "ERROR")
+                form_error = f"Nighty could not write {TOKENS_DATA_PATH.name}. Check folder permissions."
+                tab.toast("Could not save account", form_error, "ERROR")
                 return
             account_saved = True
 
             client = GatewayVoiceClient(tok, name=name, record_id=new_id)
             client.user_id = verified_user_id or None
+            avatar_hash = str(user_info.get("avatar") or "")
+            if verified_user_id and avatar_hash:
+                ext = "gif" if avatar_hash.startswith("a_") else "png"
+                client.avatar_url = f"https://cdn.discordapp.com/avatars/{verified_user_id}/{avatar_hash}.{ext}?size=64"
+            elif verified_user_id:
+                client.avatar_url = f"https://cdn.discordapp.com/embed/avatars/{(int(verified_user_id) >> 22) % 6}.png"
             token_clients[new_id] = client
             started = await client.start_gateway()
             if started:
                 for _ in range(80):
-                    if client.user_id and client.ws and not client.ws.closed:
+                    if client._gateway_ready.is_set() and client.ws and not client.ws.closed:
                         break
-                    if client.status == "Token rejected" or (client.ws and client.ws.closed):
+                    if client._terminal_failure or (client.ws and client.ws.closed):
                         break
                     await asyncio.sleep(0.1)
 
             refresh_destination_account_items(preserve_selection=True)
             update_token_table_rows()
-            if client.user_id:
-                tab.toast("Account added", f"{name} signed in and can join voice channels.", "SUCCESS")
+            if client._gateway_ready.is_set():
+                tab.toast("Account added", f"{name} signed in and is ready.", "SUCCESS")
             elif client._gateway_transport_alive() and not client._terminal_failure:
-                tab.toast("Account saved", f"{name} is still signing in. Its status will update when Discord responds.", "INFO")
+                tab.toast("Account saved", f"{name} is signing in. Status updates when Discord responds.", "INFO")
             else:
-                tab.toast(
-                    "Account saved, login failed",
-                    client.last_error or "Discord did not accept the account session. Remove it and add a fresh token.",
-                    "ERROR"
-                )
+                form_error = client.last_error or "Discord did not accept the gateway session."
+                tab.toast("Account saved, login failed", form_error, "ERROR")
         except Exception as e:
-            print(f"[VC Manager] Could not add managed account: {e}", type_="ERROR")
-            tab.toast("Account could not be added", f"VC Manager stopped before the account was ready: {type(e).__name__}. Check the Nighty console for the full error.", "ERROR")
+            print(f"[VC Manager] Could not add managed account: {sanitize_log_text(e)}", type_="ERROR")
+            form_error = f"Failed to add account ({type(e).__name__}). Check the Nighty console."
+            tab.toast("Account could not be added", form_error, "ERROR")
         finally:
             if should_finish:
                 evaluate_js(
                     f"if (window.VCManagerTokenForm) "
-                    f"window.VCManagerTokenForm.finish({json.dumps(token_form_id)}, {json.dumps(account_saved)});"
+                    f"window.VCManagerTokenForm.finish({json.dumps(token_form_id)}, {json.dumps(account_saved)}, {json.dumps(form_error)});"
                 )
 
     async def handle_conn_all_tokens():
@@ -8713,6 +9494,188 @@ def vc_manager_farm_script():
             tab.toast("Apply Controls stopped", f"VC Manager could not finish the request: {type(error).__name__}.", "ERROR")
         finally:
             apply_all_controls_btn.loading = False
+
+    async def handle_check_all_tokens():
+        check_all_tokens_btn.loading = True
+        try:
+            clients = list(token_clients.values())
+            if not clients:
+                tab.toast("No managed accounts", "Add at least one account before checking tokens.", "ERROR")
+                return
+            healthy = 0
+            flagged = 0
+            for idx, client in enumerate(clients):
+                if idx > 0:
+                    await asyncio.sleep(0.35)
+                ok, user_info, err = await verify_discord_token(client.token)
+                if ok:
+                    healthy += 1
+                    client._terminal_failure = False
+                    if user_info and user_info.get("id"):
+                        client.user_id = str(user_info["id"])
+                    if not client.is_in_vc and client.status in ("Token rejected", "Request blocked", "Request failed"):
+                        client._set_status("Ready", "")
+                else:
+                    flagged += 1
+                    if "rejected this token" in err.lower():
+                        client._terminal_failure = True
+                        client._set_status("Token rejected", err)
+                    else:
+                        client._set_status("Check failed", err)
+            update_token_table_rows()
+            if flagged == 0:
+                tab.toast("All tokens healthy", f"Verified {healthy} of {len(clients)} accounts.", "SUCCESS")
+            else:
+                tab.toast(
+                    "Token check finished",
+                    f"{healthy} healthy, {flagged} flagged. Check Managed Accounts for details.",
+                    "ERROR",
+                )
+        finally:
+            check_all_tokens_btn.loading = False
+
+    async def handle_bulk_import_tokens(payload=None, *_args, **_kwargs):
+        request_id = ""
+        should_finish = True
+        added = 0
+        skipped = 0
+        status_msg = ""
+        is_error = False
+        try:
+            callback_data = payload if isinstance(payload, dict) else {}
+            if isinstance(payload, str):
+                try:
+                    parsed = json.loads(payload)
+                    if isinstance(parsed, dict):
+                        callback_data = parsed
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    callback_data = {}
+            request_id = str(callback_data.get("request_id") or "")
+            now = time.monotonic()
+            for old_id, ts in list(bulk_import_requests.items()):
+                if now - ts > 300:
+                    bulk_import_requests.pop(old_id, None)
+            if request_id and request_id in bulk_import_requests:
+                should_finish = False
+                return
+            if request_id:
+                bulk_import_requests[request_id] = now
+
+            raw_lines = str(callback_data.get("lines") or "").splitlines()
+            entries = []
+            for raw_line in raw_lines:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                label = ""
+                candidate = line
+                if ":" in line and not line.lower().startswith("authorization:"):
+                    left, right = line.split(":", 1)
+                    if "." in right and len(right.strip()) >= 20:
+                        label = left.strip()
+                        candidate = right
+                tok = clean_token_input(candidate)
+                if not tok or tok.lower().startswith(("bot ", "bearer ")) or any(
+                    ch.isspace() or ord(ch) < 32 or ord(ch) > 126 for ch in tok
+                ):
+                    skipped += 1
+                    continue
+                entries.append((label, tok))
+
+            if not entries:
+                status_msg = "No valid token lines found."
+                is_error = True
+                tab.toast("Bulk import", status_msg, "ERROR")
+                return
+
+            data = load_tokens()
+            if data.get("_load_error"):
+                status_msg = data["_load_error"]
+                is_error = True
+                tab.toast("Token file is broken", status_msg, "ERROR")
+                return
+
+            existing_tokens = {
+                str(item.get("token", "")).strip()
+                for item in data.get("tokens", [])
+                if isinstance(item, dict)
+            }
+            existing_user_ids = {
+                str(getattr(c, "user_id", "") or "")
+                for c in token_clients.values()
+                if getattr(c, "user_id", None)
+            }
+            primary_id = str(getattr(getattr(bot, "user", None), "id", "") or "")
+            new_clients = []
+
+            for idx, (label, tok) in enumerate(entries):
+                if tok in existing_tokens:
+                    skipped += 1
+                    continue
+                if idx > 0:
+                    await asyncio.sleep(0.35)
+                ok, user_info, _ = await verify_discord_token(tok)
+                if not ok or not user_info:
+                    skipped += 1
+                    continue
+                uid = str(user_info.get("id") or "")
+                if (uid and uid == primary_id) or (uid and uid in existing_user_ids):
+                    skipped += 1
+                    continue
+                discord_name = str(user_info.get("global_name") or user_info.get("username") or "").strip()
+                name = label or discord_name or f"Token #{len(token_clients) + added + 1}"
+                new_id = str(uuid.uuid4())
+                data["tokens"].append({
+                    "id": new_id,
+                    "token": tok,
+                    "name": name,
+                    "user_id": uid,
+                    "preferred_guild_id": "",
+                    "preferred_channel_id": "",
+                    "stay_connected": False,
+                })
+                existing_tokens.add(tok)
+                if uid:
+                    existing_user_ids.add(uid)
+                client = GatewayVoiceClient(tok, name=name, record_id=new_id)
+                client.user_id = uid or None
+                avatar_hash = str(user_info.get("avatar") or "")
+                if uid and avatar_hash:
+                    ext = "gif" if avatar_hash.startswith("a_") else "png"
+                    client.avatar_url = f"https://cdn.discordapp.com/avatars/{uid}/{avatar_hash}.{ext}?size=64"
+                elif uid:
+                    client.avatar_url = f"https://cdn.discordapp.com/embed/avatars/{(int(uid) >> 22) % 6}.png"
+                token_clients[new_id] = client
+                new_clients.append(client)
+                added += 1
+
+            if added > 0:
+                if not save_tokens(data):
+                    status_msg = "Verified tokens could not be saved. Check JSON folder permissions."
+                    is_error = True
+                    tab.toast("Bulk import failed", status_msg, "ERROR")
+                    return
+                for client in new_clients:
+                    safe_create_task(client.start_gateway())
+                refresh_destination_account_items(preserve_selection=True)
+                update_token_table_rows()
+
+            status_msg = f"Imported {added} account{'s' if added != 1 else ''}" + (
+                f", skipped {skipped}." if skipped else "."
+            )
+            is_error = added == 0
+            tab.toast("Bulk import", status_msg, "ERROR" if is_error else "SUCCESS")
+        except Exception as e:
+            print(f"[VC Manager] Bulk import failed: {sanitize_log_text(e)}", type_="ERROR")
+            status_msg = f"Bulk import failed ({type(e).__name__})."
+            is_error = True
+            tab.toast("Bulk import failed", status_msg, "ERROR")
+        finally:
+            if should_finish:
+                evaluate_js(
+                    f"if (window.VCManagerBulkImport) "
+                    f"window.VCManagerBulkImport.finish({json.dumps(bulk_import_form_id)}, {json.dumps(added > 0)}, {json.dumps(status_msg)}, {json.dumps(is_error)});"
+                )
 
     async def handle_disc_all_tokens():
         disc_all_btn.loading = True
@@ -9099,6 +10062,11 @@ def vc_manager_farm_script():
     preset_delete_btn.onClick = handle_preset_delete
     details_btn.onClick = handle_open_channel_info
     logs_btn.onClick = handle_open_history
+    analytics_btn.onClick = handle_open_analytics
+    watch_add_btn.onClick = handle_watch_add
+    watch_remove_btn.onClick = handle_watch_remove
+    watch_join_btn.onClick = handle_watch_join
+    snipe_btn.onClick = handle_snipe_toggle
     set_channel_status_btn.onClick = handle_set_channel_status
     clear_channel_status_btn.onClick = handle_clear_channel_status
     bulk_mute_toggle.onChange = handle_bulk_mute_toggle
@@ -9107,6 +10075,7 @@ def vc_manager_farm_script():
     bulk_camera_toggle.onChange = handle_bulk_camera_toggle
     conn_all_btn.onClick = handle_conn_all_tokens
     apply_all_controls_btn.onClick = handle_apply_all_controls
+    check_all_tokens_btn.onClick = handle_check_all_tokens
     disc_all_btn.onClick = handle_disc_all_tokens
 
     # ==================== STARTUP SEQUENCE ====================
@@ -9152,6 +10121,11 @@ def vc_manager_farm_script():
     follow_target_input.value = follow_target_id
     sync_command_settings_ui()
     refresh_preset_items()
+    watchlist_ids.update(
+        str(uid).strip() for uid in data.get("watchlist", [])
+        if str(uid).strip().isdigit()
+    )
+    update_watchlist_sniper_ui()
 
     saved_timer = timer_minutes(settings.get("auto_disconnect_minutes"))
     if saved_timer and is_actually_connected():
