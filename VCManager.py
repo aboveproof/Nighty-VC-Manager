@@ -1652,16 +1652,69 @@ def vc_manager_farm_script():
         };
         managedPager.closeMenus = function() {
             document.querySelectorAll('[data-managed-token-menu]').forEach(menu => {
-                menu.style.display = 'none';
+                if (menu.remove) menu.remove();
+                else if (menu.parentNode) menu.parentNode.removeChild(menu);
             });
+            this._openMenuId = null;
         };
         if (!managedPager.dismissHandlerBound) {
             document.addEventListener('click', () => managedPager.closeMenus());
+            window.addEventListener('scroll', () => managedPager.closeMenus(), true);
+            window.addEventListener('resize', () => managedPager.closeMenus());
+            document.addEventListener('keydown', event => {
+                if (event.key === 'Escape') managedPager.closeMenus();
+            });
             managedPager.dismissHandlerBound = true;
         }
+        managedPager.openMenu = function(pagerId, item, anchorButton) {
+            const menuKey = `${pagerId}:${item.id}`;
+            const wasOpen = this._openMenuId === menuKey;
+            this.closeMenus();
+            if (wasOpen) return;
+
+            const tokenMenu = document.createElement('div');
+            tokenMenu.dataset.managedTokenMenu = 'true';
+            tokenMenu.style.cssText = 'position:fixed;z-index:99999;min-width:146px;padding:5px;background:rgba(20,20,22,.98);border:1px solid rgba(255,255,255,.16);border-radius:9px;box-shadow:0 12px 32px rgba(0,0,0,.55);display:flex;flex-direction:column;gap:2px;';
+
+            const makeItem = (label, actionName, color) => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.textContent = label;
+                btn.style.cssText = `width:100%;border:0;background:transparent;color:${color || '#f2f3f5'};border-radius:6px;padding:8px 10px;text-align:left;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;`;
+                btn.onmouseenter = () => { btn.style.background = 'rgba(255,255,255,.08)'; };
+                btn.onmouseleave = () => { btn.style.background = 'transparent'; };
+                btn.onclick = event => {
+                    event.stopPropagation();
+                    this.closeMenus();
+                    this.action(pagerId, item.id, actionName);
+                };
+                return btn;
+            };
+
+            tokenMenu.onclick = event => event.stopPropagation();
+            tokenMenu.append(
+                makeItem('Reconnect', 'reconnect'),
+                makeItem('Copy Token', 'copy-token'),
+                makeItem('Remove Token', 'remove', '#f38ba8')
+            );
+            document.body.appendChild(tokenMenu);
+            this._openMenuId = menuKey;
+
+            const rect = anchorButton.getBoundingClientRect();
+            const menuRect = tokenMenu.getBoundingClientRect();
+            const spaceBelow = window.innerHeight - rect.bottom;
+            const openUpward = spaceBelow < menuRect.height + 12 && rect.top > menuRect.height + 12;
+            const top = openUpward
+                ? Math.max(8, rect.top - menuRect.height - 6)
+                : Math.min(window.innerHeight - menuRect.height - 8, rect.bottom + 6);
+            const left = Math.max(8, Math.min(window.innerWidth - menuRect.width - 8, rect.right - menuRect.width));
+            tokenMenu.style.top = `${Math.round(top)}px`;
+            tokenMenu.style.left = `${Math.round(left)}px`;
+        };
         managedPager.render = function(pagerId) {
             const root = document.getElementById(pagerId);
             if (!root) return;
+            this.closeMenus();
             root.dataset.managedPagerReady = 'true';
 
             const state = this.states[pagerId] || { rows: [], page: 0 };
@@ -1828,47 +1881,12 @@ def vc_manager_farm_script():
                 menuButton.style.opacity = menuButton.disabled ? '0.45' : '1';
                 menuButton.style.cursor = menuButton.disabled ? 'not-allowed' : 'pointer';
 
-                const tokenMenu = document.createElement('div');
-                tokenMenu.dataset.managedTokenMenu = 'true';
-                tokenMenu.style.cssText = 'display:none;position:absolute;right:0;top:38px;z-index:30;min-width:138px;padding:5px;background:rgba(20,20,22,.98);border:1px solid rgba(255,255,255,.14);border-radius:9px;box-shadow:0 10px 28px rgba(0,0,0,.38);';
-
-                const removeTokenButton = document.createElement('button');
-                removeTokenButton.type = 'button';
-                removeTokenButton.textContent = 'Remove Token';
-                removeTokenButton.style.cssText = 'width:100%;border:0;background:transparent;border-radius:6px;padding:8px 10px;text-align:left;font-size:12px;font-weight:600;cursor:pointer;';
-                removeTokenButton.onclick = event => {
-                    event.stopPropagation();
-                    tokenMenu.style.display = 'none';
-                    this.action(pagerId, item.id, 'remove');
-                };
-                const reconnectTokenButton = document.createElement('button');
-                reconnectTokenButton.type = 'button';
-                reconnectTokenButton.textContent = 'Reconnect';
-                reconnectTokenButton.style.cssText = 'width:100%;border:0;background:transparent;border-radius:6px;padding:8px 10px;text-align:left;font-size:12px;font-weight:600;cursor:pointer;';
-                reconnectTokenButton.onclick = event => {
-                    event.stopPropagation();
-                    tokenMenu.style.display = 'none';
-                    this.action(pagerId, item.id, 'reconnect');
-                };
-                const copyTokenButton = document.createElement('button');
-                copyTokenButton.type = 'button';
-                copyTokenButton.textContent = 'Copy Token';
-                copyTokenButton.style.cssText = 'width:100%;border:0;background:transparent;border-radius:6px;padding:8px 10px;text-align:left;font-size:12px;font-weight:600;cursor:pointer;';
-                copyTokenButton.onclick = event => {
-                    event.stopPropagation();
-                    tokenMenu.style.display = 'none';
-                    this.action(pagerId, item.id, 'copy-token');
-                };
-                tokenMenu.onclick = event => event.stopPropagation();
-                tokenMenu.append(reconnectTokenButton, copyTokenButton, removeTokenButton);
                 menuButton.onclick = event => {
                     event.stopPropagation();
-                    const shouldOpen = tokenMenu.style.display === 'none';
-                    this.closeMenus();
-                    tokenMenu.style.display = shouldOpen ? 'block' : 'none';
+                    this.openMenu(pagerId, item, menuButton);
                 };
 
-                action.append(connectionButton, leaveButton, menuButton, tokenMenu);
+                action.append(connectionButton, leaveButton, menuButton);
                 row.append(identity, server, channel, status, controls, sessions, action);
                 body.appendChild(row);
             });
