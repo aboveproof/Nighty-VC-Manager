@@ -3,7 +3,7 @@
 # Voice controls, session data, and multi-token account management for Nighty
 
 @nightyScript(
-    name="VC Manager v4.7.1 Hotfix",
+    name="VC Manager v4.7.1",
     author="@rico, @snowy, @factz",
     description="Manage voice connections, alt accounts, reconnects, anti-move, follow mode, timers, and stats.",
     usage="/vc <join|load|leave|mute|deafen|stream|camera|alts|lock|follow|timer|preset|list|history|status|stats|settings|help>"
