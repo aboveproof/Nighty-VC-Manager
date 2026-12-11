@@ -3,7 +3,7 @@
 # Voice controls, session data, and multi-token account management for Nighty
 
 @nightyScript(
-    name="VC Manager v4.8.0",
+    name="VC Manager v5.0.0",
     author="@rico, @snowy, @factz",
     description="Manage voice connections, alt accounts, watchlist, channel sniper, analytics, and presets.",
     usage="/vc <join|load|leave|mute|deafen|stream|camera|alts|lock|follow|watch|snipe|timer|preset|list|history|status|stats|analytics|settings|help>"
@@ -53,6 +53,7 @@ def vc_manager_farm_script():
     # Keep imports inside the Nighty entry point. Nighty gives scripts separate
     # global and local namespaces, which can hide module imports from callbacks.
     import asyncio
+    import base64
     import copy
     import functools
     import inspect
@@ -66,7 +67,6 @@ def vc_manager_farm_script():
     import time
     import uuid
     from datetime import datetime
-    from html import escape as html_escape
     from pathlib import Path
     from typing import Literal
     from urllib.parse import quote, urlparse
@@ -80,7 +80,7 @@ def vc_manager_farm_script():
         )
         return
 
-    SCRIPT_VERSION = "4.8.0"
+    SCRIPT_VERSION = "5.0.0"
     PROJECT_URL = "https://github.com/aboveproof/Nighty-VC-Manager"
     VERSION_SOURCE_URL = (
         "https://raw.githubusercontent.com/aboveproof/Nighty-VC-Manager/main/VCManager.py"
@@ -203,2706 +203,348 @@ def vc_manager_farm_script():
             except Exception as e:
                 print(f"[VC Manager] Could not stop a legacy task: {e}", type_="ERROR")
 
-    # ==================== CUI INTEGRATION CORE ====================
-    # Updated CUI (made by cpores) with shared multi-script registry,
-    # automatic HTML escaping, Escape-to-close modals, and browser recovery.
+    # ==================== NIGHTYKIT INTEGRATION CORE ====================
+    # NightyKit by rzxu (v4 hardened: bridge wait, body guard, reload-safe task routing)
+    import asyncio as nk_asyncio
+    import html as nk_html
+    import inspect as nk_inspect
+    import json as nk_json
 
-    if not hasattr(UI, "_cui_shared"):
-        UI._cui_shared = {
-            "registry": {},
-            "instances": {},
-            "state": {},
-            "cbs": {},
-            "seq": 0,
-            "last_sid": [None]
-        }
+    NK_V = 10
+    NK = getattr(UI, "_nk", None)
+    if not isinstance(NK, dict) or not isinstance(NK.get("views"), dict):
+        NK = {"views": {}, "on": {}, "sid": [None]}
+        UI._nk = NK
+    NK["views"].pop("vc_dashboard", None)
+    NK["on"].pop("vc_dashboard", None)
+    for _old_pop in ("vc_channel_pop", "vc_logs_pop", "vc_analytics_pop", "vc_profile_pop", "vc_update_pop"):
+        NK["on"].pop(_old_pop, None)
 
-    class CUI:
-        _shared = UI._cui_shared
-        registry = _shared["registry"]
-        instances = _shared["instances"]
-        state = _shared["state"]
+    NK_JS = r'''(function(){
+var V=10,MARK='\u2063nk:';
+if(window.NK&&window.NK.v>=V)return;
+var old=window.NK,NK={v:V,specs:(old&&old.specs)||{},hosts:new Map(),pops:{},closers:new Set(),lastState:(old&&old.lastState)||null,_reqAt:0,closeAllMenus:function(except){NK.closers.forEach(function(fn){if(fn!==except)try{fn()}catch(e){}})}};
+if(old){try{old.obs&&old.obs.disconnect();old.hosts&&old.hosts.forEach(function(h,p){h.remove();p.removeAttribute('data-nk-p')});document.querySelectorAll('[data-nk-flex-row]').forEach(function(el){el.removeAttribute('data-nk-flex-row')})}catch(e){}}
+window.NK=NK;
+var st=document.getElementById('nk-style')||document.createElement('style');st.id='nk-style';
+st.textContent='[data-nk-p]{display:none!important}[data-nk-host]{display:block;width:100%;min-width:0;flex:1 1 100%;align-self:stretch}'+
+'[data-nk-bare]{background:transparent!important;border-color:transparent!important;box-shadow:none!important;outline:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;padding:0!important}'+
+'[data-nk-bare]::before,[data-nk-bare]::after{display:none!important}'+
+'@media (max-width:900px){[data-nk-flex-row]{flex-direction:column!important;align-items:stretch!important;width:100%!important;max-width:100%!important}[data-nk-flex-row]>*{width:100%!important;min-width:0!important;max-width:100%!important;flex:1 1 auto!important}}';
+(document.head||document.documentElement).appendChild(st);
+function val(t){if(!t)return null;if(t.type==='checkbox'||t.type==='radio')return !!t.checked;if('value' in t&&t.tagName!=='BUTTON'&&t.tagName!=='LI')return t.value;var d=t.getAttribute('data-nk-value');return d==null?null:d}
+NK.call=async function(k,n,v){
+ var payload=JSON.stringify(v===undefined?null:v);
+ for(var i=0;i<25;i++){
+  var api=window.pywebview&&window.pywebview.api;
+  if(api&&typeof api.customCallback==='function'){
+   try{
+    var r=await api.customCallback('_nk_cb',String(k),String(n),payload);
+    if(typeof r==='string'){try{return JSON.parse(r)}catch(e){}}
+    return r==null?null:r;
+   }catch(e){console.error('NightyKit call failed',e);return null}
+  }
+  await new Promise(function(res){setTimeout(res,80)});
+ }
+ return null;
+};
+function unit(k,root,host){
+ var u={key:k,root:root,host:host,on:[],clean:[]};
+ u.api={key:k,root:root,host:host,call:function(n,v){return NK.call(k,n,v)},on:function(f){u.on.push(f)},cleanup:function(f){u.clean.push(f)},close:function(){NK.close(k)},
+  $:function(s){return root.querySelector(s)},$$:function(s){return Array.prototype.slice.call(root.querySelectorAll(s))}};
+ return u;
+}
+function wire(u){
+ var r=u.root;
+ r.addEventListener('click',function(e){var t=e.target&&e.target.closest?e.target.closest('[data-nk-click]'):null;if(t&&r.contains(t))NK.call(u.key,t.getAttribute('data-nk-click'),val(t))});
+ r.addEventListener('change',function(e){var t=e.target,n=t&&t.getAttribute&&t.getAttribute('data-nk-change');if(n)NK.call(u.key,n,val(t))});
+ r.addEventListener('input',function(e){var t=e.target,n=t&&t.getAttribute&&t.getAttribute('data-nk-input');if(n)NK.call(u.key,n,val(t))});
+}
+function clean(u){if(!u)return;var c=u.clean.splice(0);for(var i=0;i<c.length;i++)try{c[i]()}catch(e){console.error(e)}u.on.length=0}
+function run(u,js){if(!js)return;try{new Function('nk',js)(u.api)}catch(e){console.error('NightyKit script error ('+u.key+')',e)}}
+function scroller(h){for(var e=h.parentElement;e&&e!==document.body;e=e.parentElement){var mh=getComputedStyle(e).maxHeight;if(mh&&mh!=='none'&&parseFloat(mh)>0)return e}return null}
+function fit(h){
+ var s=NK.specs[h.__nk]||{},el=s.mode==='frame'?h.__nkFrame:h;if(!el)return;
+ if(s.height){el.style.height=typeof s.height==='number'?s.height+'px':s.height;return}
+ if(!s.fill||!h.isConnected)return;
+ var v=scroller(h),m=h.closest('main'),b;
+ if(v)b=v.getBoundingClientRect().top+parseFloat(getComputedStyle(v).maxHeight)-(parseFloat(getComputedStyle(v).paddingBottom)||0);
+ else b=m?m.getBoundingClientRect().bottom-(parseFloat(getComputedStyle(m).paddingBottom)||0):innerHeight;
+ b=Math.min(innerHeight,b);
+ el.style.height=Math.max(s.min||240,Math.floor(b-h.getBoundingClientRect().top-(s.gap==null?16:s.gap)))+'px';
+}
+NK.fit=function(){NK.hosts.forEach(function(h){fit(h)})};
+var PRE='<script>(function(){var P=parent,H=[],nk=window.nk={busy:null,onpending:null,'+
+ 'call:function(n,v){try{return P.NK.callFrom(window,n,v)}catch(e){return Promise.resolve(null)}},'+
+ 'on:function(f){H.push(f)},swap:function(){try{P.NK.swapFrom(window)}catch(e){}}};'+
+ 'addEventListener("message",function(e){if(e.source!==P)return;var d=e.data;if(d&&d.__nk==="pending"){nk.onpending&&nk.onpending();return}'+
+ 'for(var i=0;i<H.length;i++)try{H[i](d)}catch(x){console.error(x)}})})()<\/script>';
+function pre(html){
+ html=String(html||'');
+ var m=/<head[^>]*>/i.exec(html);if(m)return html.slice(0,m.index+m[0].length)+PRE+html.slice(m.index+m[0].length);
+ m=/<!doctype[^>]*>/i.exec(html);if(m)return html.slice(0,m.index+m[0].length)+PRE+html.slice(m.index+m[0].length);
+ return PRE+html;
+}
+function frameOf(w){var f=null;NK.hosts.forEach(function(h){if(h.__nkFrame&&h.__nkFrame.contentWindow===w)f=h});return f}
+NK.callFrom=function(w,n,v){var h=frameOf(w);return h?NK.call(h.__nk,n,v):Promise.resolve(null)};
+NK.swapFrom=function(w){var h=frameOf(w);if(h&&h.__nkPending){var s=h.__nkPending;h.__nkPending=null;h.__nkSig=JSON.stringify(s);h.__nkFrame.srcdoc=pre(s.html)}};
+function busy(f){try{var w=f.contentWindow;return !!(w&&w.nk&&typeof w.nk.busy==='function'&&w.nk.busy())}catch(e){return false}}
+function render(h,s,soft,force){
+ var sig=JSON.stringify(s);if(h.__nkSig===sig&&!force)return;h.__nkSig=sig;
+ if(s.mode==='frame'){
+  var f=h.__nkFrame;
+  if(!f){
+   f=document.createElement('iframe');f.title=s.title||'';if(s.cls)f.className=s.cls;f.setAttribute('allow','clipboard-write; autoplay');
+   f.style.cssText='display:block;width:100%;height:100%;border:0;outline:0;background:transparent;color-scheme:light;overflow:hidden'+(s.style?';'+s.style:'');
+   h.__nkFrame=f;f.addEventListener('load',function(){fit(h)});h.appendChild(f);
+  }else if(soft&&busy(f)){h.__nkSig=null;h.__nkPending=s;try{f.contentWindow.postMessage({__nk:'pending'},'*')}catch(e){}return}
+  h.__nkPending=null;f.srcdoc=pre(s.html);fit(h);return;
+ }
+ clean(h.__nkU);
+ var root=s.mode==='plain'?h:(h.shadowRoot||h.attachShadow({mode:'open'}));
+ if(!h.__nkU||h.__nkU.root!==root){h.__nkU=unit(h.__nk,root,h);wire(h.__nkU)}
+ root.innerHTML=(s.mode==='plain'?'':'<style>:host{display:block;width:100%}</style>')+(s.css?'<style>'+s.css+'</style>':'')+(s.html||'');
+ run(h.__nkU,s.js);fit(h);
+}
+function keyOf(p){var t=p&&p.textContent;return t&&t.charCodeAt(0)===0x2063&&t.lastIndexOf(MARK,0)===0?t.slice(MARK.length).trim():null}
+function drop(p){
+ var h=NK.hosts.get(p);if(!h)return;NK.hosts.delete(p);clean(h.__nkU);h.remove();
+ if(p.isConnected)p.removeAttribute('data-nk-p');
+ var c=h.__nkCard;if(c){var still=false;NK.hosts.forEach(function(x){if(x.__nkCard===c)still=true});if(!still)c.removeAttribute('data-nk-bare')}
+ var rs=h.__nkRows;if(rs){for(var i=0;i<rs.length;i++){var el=rs[i],used=false;NK.hosts.forEach(function(x){if(x.__nkRows&&x.__nkRows.indexOf(el)!==-1)used=true});if(!used)el.removeAttribute('data-nk-flex-row')}}
+}
+function syncTheme(c){try{var el=c||document.querySelector('.card');if(!el)return;var cs=getComputedStyle(el);var bg=cs.backgroundColor;var r=document.documentElement.style;if(bg&&bg!=='rgba(0, 0, 0, 0)'&&bg!=='transparent')r.setProperty('--nk-card-bg',bg);if(cs.borderColor&&cs.borderColor!=='rgba(0, 0, 0, 0)')r.setProperty('--nk-card-border',cs.borderColor);if(cs.color)r.setProperty('--nk-text',cs.color)}catch(e){}}
+function mount(p,k){
+ var s=NK.specs[k];if(!s||!p.parentNode)return;
+ p.setAttribute('data-nk-p','');
+ var h=document.createElement('div');h.setAttribute('data-nk-host',k);h.__nk=k;
+ p.parentNode.insertBefore(h,p.nextSibling);NK.hosts.set(p,h);
+ var c=p.closest('.card');syncTheme(c);if(s.bare&&c){c.setAttribute('data-nk-bare','');h.__nkCard=c}
+ if(c){try{var cur=c.parentElement,rows=[];for(var depth=0;depth<3&&cur&&cur!==document.body&&cur.tagName!=='MAIN';depth++,cur=cur.parentElement){var cs=getComputedStyle(cur);if(cur.hasAttribute('data-nk-flex-row')||(cs.display==='flex'&&cs.flexDirection==='row')){cur.setAttribute('data-nk-flex-row','1');rows.push(cur)}}h.__nkRows=rows}catch(e){}}
+ render(h,s,false);
+ [60,250,700,1500].forEach(function(t){setTimeout(function(){fit(h)},t)});
+}
+function check(p){
+ var k=keyOf(p),h=NK.hosts.get(p);
+ if(k===null){if(h)drop(p);return}
+ if(h&&h.__nk===k&&h.parentNode===p.parentNode)return;
+ if(h)drop(p);
+ mount(p,k);
+}
+function scan(n){if(!n||n.nodeType!==1)return;if(n.tagName==='P'){check(n);return}if(!n.firstElementChild)return;var ps=n.getElementsByTagName('p');for(var i=0;i<ps.length;i++)check(ps[i])}
+NK.scan=function(){if(document.body)scan(document.body)};
+NK.put=function(k,s,soft){
+ NK.specs[k]=s;var hit=false;
+ NK.hosts.forEach(function(h){if(h.__nk===k){hit=true;render(h,s,!!soft)}});
+ if(!hit)NK.scan();
+};
+NK.load=function(all){for(var k in all)NK.specs[k]=all[k];NK.hosts.forEach(function(h){var s=NK.specs[h.__nk];if(s)render(h,s,true)});NK.scan()};
+NK.send=function(k,d){
+ NK.hosts.forEach(function(h){if(h.__nk!==k)return;if(h.__nkFrame){try{h.__nkFrame.contentWindow.postMessage(d,'*')}catch(e){}}else if(h.__nkU)h.__nkU.on.forEach(function(f){try{f(d)}catch(e){console.error(e)}})});
+ var o=NK.pops[k];if(o&&o.__nkU)o.__nkU.on.forEach(function(f){try{f(d)}catch(e){console.error(e)}});
+};
+NK.broadcast=function(ks,d){if(d&&d.type==='state'&&d.data)NK.lastState=d.data;for(var i=0;i<ks.length;i++)NK.send(ks[i],d)};
+NK.ensureState=function(k,cb){if(NK.lastState)try{cb(NK.lastState)}catch(e){}var now=Date.now();if(!NK._reqAt||now-NK._reqAt>350){NK._reqAt=now;NK.call(k,'get_state').then(function(s){if(s){NK.lastState=s;NK.broadcast(Object.keys(NK.specs),{type:'state',data:s})}})}};
+NK.popup=function(k,s){
+ NK.close(k,true);
+ var o=document.createElement('div');o.setAttribute('data-nk-pop',k);
+ o.style.cssText='position:fixed;inset:0;z-index:2147483000;display:grid;place-items:center;padding:16px;box-sizing:border-box;background:'+(s.dim===false?'transparent':'rgba(0,0,0,.65)')+';backdrop-filter:blur(5px);opacity:0;transition:opacity .16s ease';
+ var box=document.createElement('div');box.style.cssText='max-width:100%;max-height:100%;display:grid;place-items:center';o.appendChild(box);
+ var root=box.attachShadow({mode:'open'});
+ root.innerHTML='<style>:host{display:block;max-width:100%;transform:translateY(6px) scale(.98);transition:transform .2s cubic-bezier(.2,.8,.2,1)}:host(.on){transform:none}</style>'+(s.css?'<style>'+s.css+'</style>':'')+(s.html||'');
+ document.body.appendChild(o);o.__nkU=unit(k,root,box);o.__nkOut=s.outside!==false;wire(o.__nkU);NK.pops[k]=o;
+ run(o.__nkU,s.js);
+ requestAnimationFrame(function(){o.style.opacity='1';box.classList.add('on')});
+ var down=false;
+ o.addEventListener('mousedown',function(e){down=e.target===o||e.target===box});
+ o.addEventListener('mouseup',function(e){if(down&&(e.target===o||e.target===box)&&o.__nkOut)NK.close(k);down=false});
+};
+NK.close=function(k,now){
+ var o=NK.pops[k];if(!o)return;delete NK.pops[k];clean(o.__nkU);
+ if(now){o.remove();return}
+ o.style.opacity='0';o.style.pointerEvents='none';setTimeout(function(){o.remove()},170);
+};
+addEventListener('keydown',function(e){if(e.key!=='Escape')return;var ks=Object.keys(NK.pops);for(var i=ks.length-1;i>=0;i--){if(NK.pops[ks[i]].__nkOut){NK.close(ks[i]);break}}});
+addEventListener('resize',function(){NK.fit()});
+NK.obs=new MutationObserver(function(ms){
+ var gone=false;
+ for(var i=0;i<ms.length;i++){
+  var m=ms[i];
+  if(m.type==='characterData'){var p=m.target.parentNode;if(p&&p.tagName==='P')check(p);continue}
+  if(m.target&&m.target.tagName==='P')check(m.target);
+  var a=m.addedNodes;for(var j=0;j<a.length;j++)scan(a[j]);
+  if(m.removedNodes.length)gone=true;
+ }
+ if(gone)NK.hosts.forEach(function(h,p){if(!p.isConnected||!h.isConnected)drop(p)});
+});
+var rootTarget=document.body||document.documentElement;
+if(rootTarget)NK.obs.observe(rootTarget,{childList:true,subtree:true,characterData:true});
+NK.scan();
+})();'''
 
-    CUI._shared["seq"] += 1
-    _cui_cb_name = f"_cui_cb_{CUI._shared['seq']}"
+    NK_SENT = [False]
 
-    def cui_new(type, name=None):
-        def decorator(cls):
-            e_name = name or cls.__name__
-            init_params = getattr(cls, "_init_params", None)
-            if init_params is None:
-                try:
-                    init_params = list(inspect.signature(cls.__init__).parameters.keys())
-                except Exception:
-                    init_params = []
+    def nk_esc(v):
+        return nk_html.escape("" if v is None else str(v), quote=True)
 
-            CUI.registry[e_name] = {
-                "class": cls,
-                "type": type,
-                "init_params": init_params,
-                "cb": _cui_cb_name
-            }
-
-            if type == "callable":
-                def c_method(self, **kwargs):
-                    CUI._shared["seq"] += 1
-                    ins_id = f"__CUI_CALLABLE__{e_name}__{CUI._shared['seq']}"
-                    # Prune old callable payloads so repeated modal opens do not grow RAM unbounded.
-                    callable_keys = [
-                        k for k, v in CUI.instances.items()
-                        if isinstance(v, dict) and v.get("type") == "callable"
-                    ]
-                    if len(callable_keys) >= 24:
-                        for stale_key in callable_keys[:-23]:
-                            CUI.instances.pop(stale_key, None)
-                    CUI.instances[ins_id] = {"kwargs": kwargs, "type": "callable"}
-                    valid_params = CUI.registry[e_name]["init_params"]
-                    filtered_kwargs = {k: v for k, v in kwargs.items() if k in valid_params}
-                    cb_names = [k for k, v in filtered_kwargs.items() if callable(v)]
-                    props = {k: v for k, v in filtered_kwargs.items() if not callable(v)}
-                    props["hook_id"] = ins_id
-
-                    t_ins_kwargs = {k: None for k in valid_params if k != "self"}
-                    t_ins = cls(**t_ins_kwargs)
-                    html_template = t_ins.html
-                    create_js = t_ins.create_js() if hasattr(t_ins, "create_js") and callable(t_ins.create_js) else None
-                    remove_js = t_ins.remove_js() if hasattr(t_ins, "remove_js") and callable(t_ins.remove_js) else None
-                    allow_outside_click = kwargs.get("allow_outside_click", True)
-
-                    payload = {
-                        "hookId": ins_id,
-                        "cb": CUI.registry[e_name].get("cb", _cui_cb_name),
-                        "html": html_template,
-                        "props": props,
-                        "callbacks": cb_names,
-                        "create_js": create_js,
-                        "remove_js": remove_js,
-                        "allowOutsideClick": allow_outside_click
-                    }
-                    p_json = json.dumps(payload)
-                    evaluate_js(f"window.cUIData && window.cUIData.renderCallable({json.dumps(p_json)})")
-
-                setattr(Tab, e_name.lower(), c_method)
-                return cls
-
-            elif type == "element":
-                class CUIElementAtts:
-                    def __init__(self, **kwargs):
-                        CUI._shared["seq"] += 1
-                        self._hook_id = f"__CUI__{e_name}__{CUI._shared['seq']}"
-                        CUI.instances[self._hook_id] = {"kwargs": kwargs, "type": "element"}
-                        if "value" in kwargs:
-                            CUI.state[self._hook_id] = {"value": kwargs.get("value")}
-
-                CUIElementAtts.__name__ = e_name
-                setattr(UI, e_name, CUIElementAtts)
-                return CUIElementAtts
-        return decorator
-
-    JS_CUI = """
-    (function() {
-        const PREFIX = '__CUI__';
-        const escapeHTML = function(val) {
-            return String(val == null ? '' : val)
-                .replace(/&/g, '&amp;')
-                .replace(/</g, '&lt;')
-                .replace(/>/g, '&gt;')
-                .replace(/"/g, '&quot;')
-                .replace(/'/g, '&#39;');
-        };
-        const cui = window.cUIData = window.cUIData || {};
-        cui.templates = cui.templates || {};
-        cui.version = 'vc-manager-browser-recovery-v5';
-
-        const removeElement = function(element) {
-            if (!element) return;
-            if (element._cuiEscHandler) {
-                document.removeEventListener('keydown', element._cuiEscHandler);
-                element._cuiEscHandler = null;
-            }
-            if (typeof element.remove === 'function') element.remove();
-            else if (element.parentNode) element.parentNode.removeChild(element);
-        };
-
-        const processTemplate = function(template, props, esc) {
-            let result = template || '';
-            Object.keys(props || {}).forEach(function(key) {
-                let value = props[key];
-                if (typeof value !== 'string' && typeof value !== 'number') {
-                    value = JSON.stringify(value);
-                }
-                const rep = esc ? escapeHTML(value) : (value == null ? '' : String(value));
-                result = result.replace(
-                    new RegExp('\\\\$\\\\{data\\\\.' + key + '\\\\}', 'g'),
-                    function() { return rep; }
-                );
-            });
-            return result;
-        };
-
-        cui.invokeCallback = async function(cbFunc, hookId, callbackName, value) {
-            for (let attempt = 0; attempt < 20; attempt += 1) {
-                const bridge = window.pywebview && window.pywebview.api;
-                if (bridge && typeof bridge.customCallback === 'function') {
-                    return await bridge.customCallback(cbFunc || '_cui_cb', hookId, callbackName, value);
-                }
-                await new Promise(function(resolve) { setTimeout(resolve, 100); });
-            }
-            throw new Error('Nighty callback bridge is not ready');
-        };
-
-        const callbackHandler = function(cbFunc, hookId, callbackName) {
-            return `(async (element) => {
-                try {
-                    await window.cUIData.invokeCallback('${cbFunc || '_cui_cb'}', '${hookId}', '${callbackName}', element ? element.value : null);
-                } catch (error) {
-                    console.error('CUI callback failed:', error);
-                }
-            })(this)`;
-        };
-
-        cui.renderCallable = function(payloadJSON) {
-            let payload;
-            try {
-                payload = JSON.parse(payloadJSON);
-            } catch (error) {
-                console.error('CUI callable payload is invalid:', error);
-                return;
-            }
-
-            if (!document.body) {
-                setTimeout(function() { cui.renderCallable(payloadJSON); }, 50);
-                return;
-            }
-
-            const cbFunc = payload.cb || '_cui_cb';
-            let finalHTML = processTemplate(payload.html, payload.props, true);
-            if (payload.create_js) payload.create_js = processTemplate(payload.create_js, payload.props, false);
-            if (payload.remove_js) payload.remove_js = processTemplate(payload.remove_js, payload.props, false);
-
-            (payload.callbacks || []).forEach(function(callbackName) {
-                const removeLogic = payload.remove_js
-                    ? `const el = document.getElementById('${payload.hookId}'); if (el) { if (el._cuiEscHandler) document.removeEventListener('keydown', el._cuiEscHandler); ${payload.remove_js.replace(/element/g, 'el')}; setTimeout(() => { if (el.remove) el.remove(); else if (el.parentNode) el.parentNode.removeChild(el); }, 200); }`
-                    : `const el = document.getElementById('${payload.hookId}'); if (el) { if (el._cuiEscHandler) document.removeEventListener('keydown', el._cuiEscHandler); if (el.remove) el.remove(); else if (el.parentNode) el.parentNode.removeChild(el); }`;
-                const handler = callbackHandler(cbFunc, payload.hookId, callbackName).replace('})(this)', `    ${removeLogic}\n})(this)`);
-                finalHTML = finalHTML.replace(
-                    new RegExp('\\\\$\\\\{' + callbackName + '\\\\}', 'g'),
-                    function() { return handler; }
-                );
-            });
-
-            const tempDiv = document.createElement('div');
-            tempDiv.innerHTML = finalHTML;
-            const userRootElement = tempDiv.firstElementChild;
-            const wrapper = document.createElement('div');
-            wrapper.id = payload.hookId;
-
-            if (userRootElement) {
-                wrapper.style.cssText = userRootElement.style.cssText;
-                wrapper.innerHTML = userRootElement.innerHTML;
-            } else {
-                wrapper.innerHTML = finalHTML;
-            }
-
-            const oldWrapper = document.getElementById(payload.hookId);
-            if (oldWrapper) removeElement(oldWrapper);
-            const targetContainer =
-                document.querySelector('div[data-radix-scroll-area-viewport]') ||
-                document.querySelector('div.w-full.overflow-auto._scrollbar_1gzhj_1') ||
-                document.body;
-            targetContainer.appendChild(wrapper);
-
-            if (payload.create_js) {
-                try {
-                    new Function('element', payload.create_js)(wrapper);
-                } catch (error) {
-                    console.error('CUI create hook failed:', error);
-                }
-            }
-
-            if (payload.allowOutsideClick) {
-                const dismissWrapper = function() {
-                    try {
-                        if (payload.remove_js) new Function('element', payload.remove_js)(wrapper);
-                    } catch (error) {
-                        console.error('CUI remove hook failed:', error);
-                    }
-                    setTimeout(function() { removeElement(wrapper); }, payload.remove_js ? 200 : 0);
-                };
-                let pressed = false;
-                wrapper.addEventListener('mousedown', function(event) {
-                    pressed = event.target === wrapper;
-                });
-                wrapper.addEventListener('mouseup', function(event) {
-                    if (event.target !== wrapper || !pressed) {
-                        pressed = false;
-                        return;
-                    }
-                    dismissWrapper();
-                    pressed = false;
-                });
-                wrapper._cuiEscHandler = function(event) {
-                    if (event.key === 'Escape') dismissWrapper();
-                };
-                document.addEventListener('keydown', wrapper._cuiEscHandler);
-            }
-        };
-
-        const normalisePlaceholderText = function(value) {
-            return String(value || '')
-                .replace(/^[\u200B-\u200D\u2060\uFEFF]+/, '')
-                .trim();
-        };
-
-        cui.findPlaceholders = function(root) {
-            const firstRoot = root && root.nodeType ? root : document;
-            const searchRoots = [];
-            const rootSeen = typeof Set === 'function' ? new Set() : null;
-            const found = [];
-            const seen = typeof Set === 'function' ? new Set() : null;
-
-            const addRoot = function(candidate) {
-                if (!candidate || !candidate.nodeType) return;
-                if (rootSeen && rootSeen.has(candidate)) return;
-                if (rootSeen) rootSeen.add(candidate);
-                searchRoots.push(candidate);
-            };
-
-            addRoot(firstRoot);
-            for (let rootIndex = 0; rootIndex < searchRoots.length; rootIndex += 1) {
-                const searchRoot = searchRoots[rootIndex];
-                const descendants = searchRoot.querySelectorAll ? searchRoot.querySelectorAll('*') : [];
-                Array.prototype.forEach.call(descendants, function(element) {
-                    if (element.shadowRoot) addRoot(element.shadowRoot);
-                    if (String(element.tagName || '').toLowerCase() === 'iframe') {
-                        try {
-                            addRoot(element.contentDocument);
-                        } catch (error) {
-                            // Cross-origin frames cannot contain Nighty's tab UI.
-                        }
-                    }
-                });
-            }
-
-            searchRoots.forEach(function(searchRoot) {
-                const ownerDocument = searchRoot.ownerDocument || searchRoot;
-                if (!ownerDocument.createTreeWalker || typeof NodeFilter === 'undefined') {
-                    const candidates = searchRoot.querySelectorAll ? searchRoot.querySelectorAll('p, span, div') : [];
-                    Array.prototype.forEach.call(candidates, function(element) {
-                        if (normalisePlaceholderText(element.textContent).indexOf(PREFIX) !== 0) return;
-                        if (!seen || !seen.has(element)) {
-                            if (seen) seen.add(element);
-                            found.push(element);
-                        }
-                    });
-                    return;
-                }
-
-                const walker = ownerDocument.createTreeWalker(
-                    searchRoot,
-                    NodeFilter.SHOW_TEXT,
-                    {
-                        acceptNode: function(node) {
-                            return normalisePlaceholderText(node.nodeValue).indexOf(PREFIX) === 0
-                                ? NodeFilter.FILTER_ACCEPT
-                                : NodeFilter.FILTER_REJECT;
-                        }
-                    }
-                );
-                let textNode = walker.nextNode();
-                while (textNode) {
-                    const element = textNode.parentElement;
-                    if (element && (!seen || !seen.has(element))) {
-                        if (seen) seen.add(element);
-                        found.push(element);
-                    }
-                    textNode = walker.nextNode();
-                }
-            });
-
-            if (found.length === 0) {
-                searchRoots.forEach(function(searchRoot) {
-                    const candidates = searchRoot.querySelectorAll
-                        ? searchRoot.querySelectorAll('p, span, div, pre, code')
-                        : [];
-                    Array.prototype.forEach.call(candidates, function(element) {
-                        if (normalisePlaceholderText(element.textContent).indexOf(PREFIX) !== 0) return;
-                        const childMatch = Array.prototype.some.call(
-                            element.children || [],
-                            function(child) {
-                                return normalisePlaceholderText(child.textContent).indexOf(PREFIX) === 0;
-                            }
-                        );
-                        if (childMatch || (seen && seen.has(element))) return;
-                        if (seen) seen.add(element);
-                        found.push(element);
-                    });
-                });
-            }
-            return found;
-        };
-
-        cui.injectPlaceholder = function(placeholder) {
-            const raw = normalisePlaceholderText(placeholder.textContent);
-            if (raw.indexOf(PREFIX) !== 0) return false;
-
-            let data;
-            try {
-                data = JSON.parse(raw.slice(PREFIX.length).trim());
-            } catch (error) {
-                if (!placeholder.dataset || placeholder.dataset.cuiParseLogged !== 'true') {
-                    console.error('CUI placeholder contains invalid JSON:', error, raw);
-                    if (placeholder.dataset) placeholder.dataset.cuiParseLogged = 'true';
-                }
-                return false;
-            }
-
-            const template = cui.templates[data.type];
-            if (!template) return false;
-            const cbFunc = data.cb || '_cui_cb';
-            let finalHTML = processTemplate(template, data.props || {}, true);
-            (data.callbacks || []).forEach(function(callbackName) {
-                finalHTML = finalHTML.replace(
-                    new RegExp('\\\\$\\\\{' + callbackName + '\\\\}', 'g'),
-                    function() { return callbackHandler(cbFunc, data.hook, callbackName); }
-                );
-            });
-
-            const holder = document.createElement('div');
-            holder.innerHTML = finalHTML.trim();
-            const fragment = document.createDocumentFragment();
-            while (holder.firstChild) fragment.appendChild(holder.firstChild);
-            if (!placeholder.parentNode) return false;
-            placeholder.parentNode.replaceChild(fragment, placeholder);
-            return true;
-        };
-
-        cui.scanAndInject = function(root) {
-            if (cui.scanning) return;
-            cui.scanning = true;
-            try {
-                cui.findPlaceholders(root || document).forEach(function(placeholder) {
-                    try {
-                        cui.injectPlaceholder(placeholder);
-                    } catch (error) {
-                        console.error('CUI could not render a custom element:', error);
-                    }
-                });
-            } finally {
-                cui.scanning = false;
-            }
-        };
-
-        cui.scheduleScan = function(root) {
-            if (cui.scanScheduled) return;
-            cui.scanScheduled = true;
-            let finished = false;
-            const run = function() {
-                if (finished) return;
-                finished = true;
-                cui.scanScheduled = false;
-                cui.scanAndInject(root || document);
-            };
-            if (typeof window.requestAnimationFrame === 'function' && document.visibilityState !== 'hidden') {
-                window.requestAnimationFrame(run);
-                setTimeout(run, 160);
-            } else {
-                setTimeout(run, 0);
-            }
-        };
-
-        cui.updateTemplates = function(newTemplates) {
-            Object.assign(cui.templates, newTemplates || {});
-            cui.scheduleScan(document);
-        };
-
-        cui.installRecovery = function() {
-            const target = document.documentElement || document.body;
-            if (!target) {
-                setTimeout(cui.installRecovery, 50);
-                return;
-            }
-
-            if (cui.observer && typeof cui.observer.disconnect === 'function') cui.observer.disconnect();
-            if (typeof MutationObserver === 'function') {
-                cui.observer = new MutationObserver(function() { cui.scheduleScan(document); });
-                cui.observer.observe(target, { childList: true, subtree: true, characterData: true });
-            }
-
-            if (cui.recoveryTimer) clearInterval(cui.recoveryTimer);
-            cui.recoveryTimer = setInterval(function() { cui.scanAndInject(document); }, 1000);
-
-            if (cui.recoveryHandler) {
-                window.removeEventListener('load', cui.recoveryHandler);
-                window.removeEventListener('pageshow', cui.recoveryHandler);
-                window.removeEventListener('focus', cui.recoveryHandler);
-                window.removeEventListener('online', cui.recoveryHandler);
-                window.removeEventListener('popstate', cui.recoveryHandler);
-                window.removeEventListener('hashchange', cui.recoveryHandler);
-                window.removeEventListener('orientationchange', cui.recoveryHandler);
-                window.removeEventListener('resume', cui.recoveryHandler);
-                document.removeEventListener('visibilitychange', cui.recoveryHandler);
-                document.removeEventListener('webkitvisibilitychange', cui.recoveryHandler);
-                document.removeEventListener('readystatechange', cui.recoveryHandler);
-            }
-            cui.recoveryHandler = function() { cui.scheduleScan(document); };
-            window.addEventListener('load', cui.recoveryHandler);
-            window.addEventListener('pageshow', cui.recoveryHandler);
-            window.addEventListener('focus', cui.recoveryHandler);
-            window.addEventListener('online', cui.recoveryHandler);
-            window.addEventListener('popstate', cui.recoveryHandler);
-            window.addEventListener('hashchange', cui.recoveryHandler);
-            window.addEventListener('orientationchange', cui.recoveryHandler);
-            window.addEventListener('resume', cui.recoveryHandler);
-            document.addEventListener('visibilitychange', cui.recoveryHandler);
-            document.addEventListener('webkitvisibilitychange', cui.recoveryHandler);
-            document.addEventListener('readystatechange', cui.recoveryHandler);
-            cui.scheduleScan(document);
-        };
-
-        if (document.readyState === 'loading') {
-            document.addEventListener('DOMContentLoaded', cui.installRecovery, { once: true });
-        } else {
-            cui.installRecovery();
-        }
-    })();
-    """
-
-    def get_cui_templates():
-        templates = {}
-        for name, definition in CUI.registry.items():
-            if definition["type"] != "element":
-                continue
-            valid_params = definition["init_params"]
-            empty_kwargs = {param: None for param in valid_params if param != "self"}
-            templates[name] = definition["class"](**empty_kwargs).html
-        return templates
-
-    def build_cui_bootstrap_js(include_helpers=False):
-        """Build one ordered payload so slower browsers cannot miss CUI templates."""
-        scripts = [
-            "(function(){if(!window.cUIData||"
-            "window.cUIData.version!=='vc-manager-browser-recovery-v5'){"
-            + JS_CUI
-            + "}else{window.cUIData.installRecovery();}})();"
-        ]
-        templates = get_cui_templates()
-        if templates:
-            scripts.append(
-                "window.cUIData.updateTemplates(" + json.dumps(templates) + ");"
-            )
-
-        if include_helpers:
-            try:
-                scripts.append(CardPager.pg_js())
-            except (NameError, AttributeError):
-                pass
-            try:
-                scripts.append(VC_UI_JS)
-            except NameError:
-                pass
-
-        scripts.append("""
-            (function() {
-                function restoreCUI() {
-                    if (!window.cUIData) return;
-                    try {
-                        window.cUIData.installRecovery();
-                        window.cUIData.scanAndInject(document);
-                    } catch (error) {
-                        console.error('VC Manager CUI recovery failed:', error);
-                    }
-                }
-
-                restoreCUI();
-                [50, 150, 400, 1000, 2500, 5000].forEach(function(delay) {
-                    setTimeout(restoreCUI, delay);
-                });
-
-                if (!window.__vcManagerCUIRecoveryEvents) {
-                    window.__vcManagerCUIRecoveryEvents = true;
-                    window.addEventListener('load', restoreCUI);
-                    window.addEventListener('pageshow', restoreCUI);
-                    window.addEventListener('online', restoreCUI);
-                    document.addEventListener('visibilitychange', restoreCUI);
-                }
-            })();
-        """)
-        return "\n".join(scripts)
-
-    def _cui_cb(hook_id, func_name, value):
-        ins_data = CUI.instances.get(hook_id)
-        if ins_data:
-            try:
-                kwargs = ins_data["kwargs"]
-                cb_func = kwargs.get(func_name)
-
-                if cb_func:
-                    if value is not None:
-                        if hook_id not in CUI.state:
-                            CUI.state[hook_id] = {}
-                        CUI.state[hook_id]["value"] = value
-
-                    sig = inspect.signature(cb_func)
-                    params = list(sig.parameters.values())
-                    pos_params = [
-                        p for p in params
-                        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-                    ]
-                    has_varargs = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params)
-                    req_pos = [p for p in pos_params if p.default is inspect.Parameter.empty]
-
-                    if value is None:
-                        if len(req_pos) == 0:
-                            return cb_func()
-                        return cb_func(None)
-                    else:
-                        if len(pos_params) > 0 or has_varargs:
-                            return cb_func(str(value))
-                        return cb_func()
-            except Exception as e:
-                print(f"CUI Error: Failed to execute cb '{func_name}', error: {e}", type_="ERROR")
-                return None
-
-    _cui_cb.__name__ = _cui_cb_name
-    CUI._shared["cbs"][_cui_cb_name] = _cui_cb
-
-    def _cui_cb_default(hook_id, func_name, value):
-        return _cui_cb(hook_id, func_name, value)
-
-    _cui_cb_default.__name__ = "_cui_cb"
-    CUI._shared["cbs"]["_cui_cb"] = _cui_cb_default
-
-    def patch_ui_class(cls):
-        if not hasattr(cls, "_o_cuie"):
-            cls._o_cuie = cls.create_ui_element
-        def p_cuie(self, e_type, **kwargs):
-            if hasattr(e_type, "__name__") and CUI.registry.get(e_type.__name__, {}).get("type") == "element":
-                reg_entry = CUI.registry[e_type.__name__]
-                instance = e_type(**kwargs)
-                ins_data = CUI.instances[instance._hook_id]
-                template_props = reg_entry["init_params"]
-                ins_kwargs = ins_data["kwargs"]
-                filtered_props = {k: v for k, v in ins_kwargs.items() if k in template_props and not callable(v)}
-                cb_names = [k for k, v in ins_kwargs.items() if k in template_props and callable(v)]
-                payload = {
-                    "type": e_type.__name__,
-                    "hook": instance._hook_id,
-                    "cb": reg_entry.get("cb", _cui_cb_name),
-                    "props": filtered_props,
-                    "callbacks": cb_names
-                }
-                dc_content = f"__CUI__{json.dumps(payload)}"
-                return self._o_cuie(UI.Text, content=dc_content)
-            else:
-                return self._o_cuie(e_type, **kwargs)
-        cls.create_ui_element = p_cuie
-
-    patch_ui_class(Group)
-    patch_ui_class(Card)
-
-    if not hasattr(Tab, "_o_render"):
-        Tab._o_render = Tab.render
-    def p_render(self):
-        self._o_render()
-        for cb_fn in CUI._shared["cbs"].values():
-            callback_store.register(cb_fn)
-        evaluate_js(build_cui_bootstrap_js(include_helpers=True))
-    Tab.render = p_render
-
-    def reeval():
+    def nk_js(code):
         try:
-            for cb_fn in CUI._shared["cbs"].values():
-                callback_store.register(cb_fn)
-            # Keep the bootstrap and templates in one browser evaluation. Mobile
-            # tabs can process separate Socket.IO messages out of order while a
-            # page is still mounting.
-            evaluate_js(build_cui_bootstrap_js(include_helpers=True))
+            evaluate_js(code)
+            return True
+        except Exception:
+            return False
 
-            # Send current rows and connection state to the new page.
+    def nk_log(msg):
+        try:
+            clean_msg = sanitize_log_text(msg)
+        except NameError:
+            clean_msg = str(msg)
+        try:
+            print(clean_msg, type_="ERROR")
+        except TypeError:
+            print(clean_msg)
+
+    def nk_route(key, name, value=None):
+        fn = (UI._nk["on"].get(str(key)) or {}).get(str(name))
+        if fn is None:
+            return None
+        try:
+            v = nk_json.loads(value) if isinstance(value, str) else value
+        except Exception:
+            v = value
+        try:
             try:
-                update_all_ui()
-                update_token_table_rows()
-            except NameError:
-                pass
+                ps = list(nk_inspect.signature(fn).parameters.values())
+                takes = any(p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD, p.VAR_POSITIONAL) for p in ps)
+            except (TypeError, ValueError):
+                takes = True
+            out = fn(v) if takes else fn()
+            if nk_inspect.isawaitable(out):
+                try:
+                    safe_create_task(out)
+                except NameError:
+                    loop = getattr(bot, "loop", None)
+                    if loop is not None:
+                        nk_asyncio.run_coroutine_threadsafe(out, loop)
+                return None
+            return None if out is None else nk_json.dumps(out)
         except Exception as e:
-            print(f"[VC Manager] Could not restore the custom UI after reload: {e}", type_="ERROR")
-
-    if not getattr(socketio, "_is_multi_listener_patched", False):
-        _orig_socketio_on = socketio.on
-        socketio._event_registry = {}
-        socketio._is_multi_listener_patched = True
-
-        def _patched_on(message, namespace=None):
-            def decorator(func):
-                reg_key = (message, namespace)
-
-                if reg_key not in socketio._event_registry:
-                    socketio._event_registry[reg_key] = []
-
-                    def _master_dispatcher(*args, **kwargs):
-                        for hand in list(socketio._event_registry[reg_key]):
-                            try:
-                                sig = inspect.signature(hand)
-                                params = sig.parameters
-                                has_var_args = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params.values())
-                                has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-                                num_pos = sum(1 for p in params.values() if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD))
-
-                                call_args = args if has_var_args else args[:num_pos]
-                                call_kwargs = kwargs if has_var_kw else {k: v for k, v in kwargs.items() if k in params}
-
-                                hand(*call_args, **call_kwargs)
-                            except Exception as e:
-                                print(f"SIO Registry: Error running listener for '{message}': {e}", type_="ERROR")
-
-                    if namespace:
-                        _orig_socketio_on(message, namespace=namespace)(_master_dispatcher)
-                    else:
-                        _orig_socketio_on(message)(_master_dispatcher)
-
-                if getattr(func, "_is_cui_con", False):
-                    socketio._event_registry[reg_key] = [
-                        h for h in socketio._event_registry[reg_key]
-                        if not getattr(h, "_is_cui_con", False)
-                    ]
-
-                if func not in socketio._event_registry[reg_key]:
-                    socketio._event_registry[reg_key].append(func)
-
-                return func
-            return decorator
-
-        socketio.on = _patched_on
-
-    # The socket registry survives script replacement. Remove only listeners
-    # owned by an older VC Manager generation before registering this one.
-    connect_key = ("connect", None)
-    if hasattr(socketio, "_event_registry"):
-        socketio._event_registry[connect_key] = [
-            handler for handler in socketio._event_registry.get(connect_key, [])
-            if not getattr(handler, "_vc_manager_socket_handler", False)
-            and getattr(handler, "__name__", "") not in {"con", "restore_vc_custom_ui", "vc_manager_cui_connect", "vc_manager_ui_connect"}
-        ]
-
-    @socketio.on("connect")
-    def vc_manager_cui_connect():
-    # Some embedded browsers reuse a Socket.IO session after a refresh.
-    # Reinstall CUI so the page does not show raw __CUI__ placeholders.
-        reeval()
-
-    vc_manager_cui_connect._vc_manager_socket_handler = True
-    vc_manager_cui_connect._is_cui_con = True
-
-    @cui_new(type="element")
-    class PageMarker:
-        _init_params = ["self", "page_id", "pager_id", "max_height"]
-
-        def __init__(self, page_id=None, pager_id=None, max_height=None):
-            self.html = '<div id="${data.page_id}" class="cui-page-marker" data-pager-id="${data.pager_id}" data-max-height="${data.max_height}" style="display: none !important;"></div>'
-
-    @cui_new(type="element")
-    class Space:
-        _init_params = ["self", "height"]
-
-        def __init__(self, height="10px"):
-            self.html = '<div style="display: block; width: 100%; height: ${data.height}; min-height: ${data.height}; pointer-events: none;"></div>'
-
-    @cui_new(type="element")
-    class Slider:
-        _init_params = ["self", "label", "min_val", "max_val", "value", "on_change"]
-
-        def __init__(self, label="Default", min_val=0, max_val=100, value=50, on_change=None):
-            self.funcs = [on_change]
-            self.html = """
-                <style>
-                    .vc-timer-slider {
-                        width: 100%;
-                        height: 4px;
-                        margin: 0;
-                        appearance: none;
-                        -webkit-appearance: none;
-                        border-radius: 999px;
-                        background: rgba(148, 163, 184, 0.28);
-                        cursor: pointer;
-                        outline: none;
-                    }
-                    .vc-timer-slider::-webkit-slider-thumb {
-                        width: 16px;
-                        height: 16px;
-                        appearance: none;
-                        -webkit-appearance: none;
-                        border: 3px solid #4a6d88;
-                        border-radius: 50%;
-                        background: #f8fafc;
-                        box-shadow: 0 1px 4px rgba(8, 15, 28, 0.45);
-                        transition: border-color 160ms ease, transform 160ms ease;
-                    }
-                    .vc-timer-slider::-moz-range-thumb {
-                        width: 10px;
-                        height: 10px;
-                        border: 3px solid #4a6d88;
-                        border-radius: 50%;
-                        background: #f8fafc;
-                        box-shadow: 0 1px 4px rgba(8, 15, 28, 0.45);
-                        transition: border-color 160ms ease, transform 160ms ease;
-                    }
-                    .vc-timer-slider::-moz-range-progress {
-                        height: 4px;
-                        border-radius: 999px;
-                        background: #4a6d88;
-                    }
-                    .vc-timer-slider:hover::-webkit-slider-thumb,
-                    .vc-timer-slider:focus-visible::-webkit-slider-thumb {
-                        border-color: #6f91ab;
-                        transform: scale(1.08);
-                    }
-                    .vc-timer-slider:hover::-moz-range-thumb,
-                    .vc-timer-slider:focus-visible::-moz-range-thumb {
-                        border-color: #6f91ab;
-                        transform: scale(1.08);
-                    }
-                    .vc-timer-slider:focus-visible {
-                        box-shadow: 0 0 0 3px rgba(74, 109, 136, 0.24);
-                    }
-                </style>
-                <div style="flex: 1 1 auto; display: flex; flex-direction: column; gap: 9px; width: 100%; min-width: 180px; padding-right: 8px;">
-                    <div style="display: flex; align-items: baseline; justify-content: space-between; gap: 12px;">
-                        <label style="font-size: 0.8125rem; font-weight: 600;">
-                            ${data.label}
-                        </label>
-                        <span data-slider-value style="min-width: 58px; padding: 3px 7px; border: 1px solid rgba(148, 163, 184, 0.22); border-radius: 6px; background: rgba(15, 23, 42, 0.32); font-family: monospace; font-size: 0.75rem; font-variant-numeric: tabular-nums; text-align: center;">
-                            ${data.value} min
-                        </span>
-                    </div>
-                    <input class="vc-timer-slider"
-                           type="range"
-                           min="${data.min_val}" max="${data.max_val}" value="${data.value}"
-                           aria-label="${data.label}"
-                           oninput="this.parentElement.querySelector('[data-slider-value]').textContent = this.value === '0' ? 'Off' : this.value + ' min';"
-                           onchange="${on_change}">
-                    <div style="display: flex; justify-content: space-between; font-family: monospace; font-size: 0.6875rem; font-variant-numeric: tabular-nums; opacity: 0.62;">
-                        <span>Off</span>
-                        <span>2 hr</span>
-                    </div>
-                </div>
-            """
-
-    @cui_new(type="element")
-    class ParticipantPager:
-        _init_params = ["self", "pager_id", "on_select"]
-
-        def __init__(self, pager_id=None, on_select=None):
-            self.funcs = [on_select]
-            self.html = """
-                <div id="${data.pager_id}" class="vc-participant-pager" style="display: flex; flex: 1 1 auto; min-height: 0; width: 100%;">
-                    <div data-participant-controls style="position: absolute; top: 16px; right: 16px; display: flex; align-items: center; gap: 8px; background: rgba(30, 30, 30, 0.7); backdrop-filter: blur(4px); padding: 4px 8px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.1); z-index: 10;">
-                        <span data-participant-counter style="font-family: monospace; font-size: 14px;">1 / 1</span>
-                        <button type="button" data-participant-prev onclick="window.VCParticipantPager.move('${data.pager_id}', -1)" style="background: none; border: none; cursor: pointer; font-size: 24px; padding: 0 5px; line-height: 1;">&lsaquo;</button>
-                        <button type="button" data-participant-next onclick="window.VCParticipantPager.move('${data.pager_id}', 1)" style="background: none; border: none; cursor: pointer; font-size: 24px; padding: 0 5px; line-height: 1;">&rsaquo;</button>
-                    </div>
-                    <button type="button" data-participant-select-proxy onclick="${on_select}" style="display:none;"></button>
-                    <div style="display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; width: 100%; padding: 12px; background: rgba(255,255,255,0.035); border-radius: 10px;">
-                        <div style="display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 12px; padding: 10px 12px; background: rgba(255,255,255,0.07); border-radius: 8px; font-weight: 700;">
-                            <span>Participant</span>
-                            <span>Voice State</span>
-                        </div>
-                        <div data-participant-rows style="display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0;"></div>
-                    </div>
-                </div>
-            """
-
-    @cui_new(type="element")
-    class ManagedAccountsPager:
-        _init_params = ["self", "pager_id", "on_action"]
-
-        def __init__(self, pager_id=None, on_action=None):
-            self.funcs = [on_action]
-            self.html = """
-                <div id="${data.pager_id}" class="vc-managed-accounts-pager" style="display: flex; flex: 1 1 auto; min-height: 0; width: 100%;">
-                    <div data-managed-controls style="position: absolute; top: 16px; right: 16px; display: flex; align-items: center; gap: 8px; background: rgba(30, 30, 30, 0.7); backdrop-filter: blur(4px); padding: 4px 8px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.1); z-index: 10;">
-                        <span data-managed-counter style="font-family: monospace; font-size: 14px;">1 / 1</span>
-                        <button type="button" data-managed-prev onclick="window.VCManagedAccountsPager.move('${data.pager_id}', -1)" style="background: none; border: none; cursor: pointer; font-size: 24px; padding: 0 5px; line-height: 1;">&lsaquo;</button>
-                        <button type="button" data-managed-next onclick="window.VCManagedAccountsPager.move('${data.pager_id}', 1)" style="background: none; border: none; cursor: pointer; font-size: 24px; padding: 0 5px; line-height: 1;">&rsaquo;</button>
-                    </div>
-                    <button type="button" data-managed-action-proxy onclick="${on_action}" style="display: none;"></button>
-                    <div style="display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; width: 100%; padding: 12px; background: rgba(255,255,255,0.035); border-radius: 10px;">
-                        <div class="vc-managed-header" style="display:grid;grid-template-columns:minmax(140px,1.15fr) minmax(90px,.65fr) minmax(90px,.65fr) minmax(82px,.5fr) minmax(250px,1.25fr) 90px 196px;gap:10px;padding:10px 12px;background:rgba(255,255,255,0.07);border-radius:8px;font-weight:700;">
-                            <span>Account</span>
-                            <span>Server</span>
-                            <span>Channel</span>
-                            <span>Status</span>
-                            <span>Voice Controls</span>
-                            <span>Sessions</span>
-                            <span>Action</span>
-                        </div>
-                        <div data-managed-rows style="display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0;"></div>
-                    </div>
-                </div>
-            """
-
-    @cui_new(type="element")
-    class TokenAccountForm:
-        _init_params = ["self", "form_id", "on_add"]
-
-        def __init__(self, form_id=None, on_add=None):
-            self.funcs = [on_add]
-            self.html = """
-                <style>
-                    .vc-token-account-form { display:flex; flex-direction:column; gap:12px; width:100%; min-height:238px; padding-top:2px; box-sizing:border-box; }
-                    .vc-token-account-form label { display:flex; flex-direction:column; gap:7px; font-size:12px; font-weight:500; line-height:1.2; }
-                    .vc-token-account-form input { width:100%; min-width:0; min-height:48px; box-sizing:border-box; padding:0 14px; border:1px solid rgba(255,255,255,.18); border-radius:9px; background:rgba(8,12,20,.34); color:inherit; font:inherit; font-size:16px; outline:none; transition:border-color .18s ease, background-color .18s ease, box-shadow .18s ease; }
-                    .vc-token-account-form input:focus { border-color:rgba(67,151,218,.85); background:rgba(8,12,20,.5); box-shadow:0 0 0 3px rgba(38,143,213,.13); }
-                    .vc-token-account-actions { display:flex; align-items:center; margin-top:auto; padding-top:12px; border-top:1px solid rgba(255,255,255,.09); }
-                    .vc-token-account-submit { min-height:40px; border:1px solid rgba(255,255,255,.08); border-radius:8px; padding:0 16px; background:#268fd5; color:#fff; font:inherit; font-weight:600; cursor:pointer; transition:background-color .18s ease, transform .12s ease, opacity .18s ease; }
-                    .vc-token-account-submit:hover { background:#3199dd; }
-                    .vc-token-account-submit:active { transform:translateY(1px); }
-                    .vc-token-account-submit:focus-visible { outline:2px solid rgba(126,192,240,.9); outline-offset:2px; }
-                    .vc-token-account-submit:disabled { cursor:wait; opacity:.68; }
-                    .vc-token-account-error { display:none; margin-top:8px; color:#f38ba8; font-size:12px; line-height:1.4; }
-                    .vc-token-input-wrap { display:flex; align-items:center; gap:8px; width:100%; }
-                    .vc-token-input-wrap input { flex:1 1 auto; }
-                    .vc-token-eye { min-height:48px; min-width:56px; padding:0 10px; border:1px solid rgba(255,255,255,.16); border-radius:9px; background:rgba(255,255,255,.06); color:inherit; font:inherit; font-size:12px; font-weight:600; cursor:pointer; flex:0 0 auto; }
-                    .vc-token-eye:hover { background:rgba(255,255,255,.12); }
-                    @media (max-width:640px) { .vc-token-account-form { min-height:0; } .vc-token-account-actions { margin-top:4px; } .vc-token-account-submit { min-height:44px; } }
-                </style>
-                <div id="${data.form_id}" class="vc-token-account-form" data-vc-token-form>
-                    <label>
-                        <span>User Token</span>
-                        <div class="vc-token-input-wrap">
-                            <input data-vc-token-input type="password" autocomplete="new-password" autocapitalize="none" spellcheck="false" placeholder="Paste Discord token..." onkeydown="if(event.key==='Enter'){event.preventDefault();window.VCManagerTokenForm&&window.VCManagerTokenForm.submit(this.closest('[data-vc-token-form]').querySelector('[data-vc-token-submit]'));}" />
-                            <button type="button" class="vc-token-eye" data-vc-token-eye onclick="var i=this.previousElementSibling;if(i){i.type=i.type==='password'?'text':'password';this.textContent=i.type==='password'?'Show':'Hide';}">Show</button>
-                        </div>
-                    </label>
-                    <label>
-                        <span>Account Label</span>
-                        <input data-vc-token-name type="text" autocomplete="off" placeholder="Optional (defaults to Discord username)" onkeydown="if(event.key==='Enter'){event.preventDefault();window.VCManagerTokenForm&&window.VCManagerTokenForm.submit(this.closest('[data-vc-token-form]').querySelector('[data-vc-token-submit]'));}" />
-                    </label>
-                    <div class="vc-token-account-actions">
-                        <button type="button" class="vc-token-account-submit" data-vc-token-submit onclick="window.VCManagerTokenForm.submit(this)">Add Account</button>
-                    </div>
-                    <div class="vc-token-account-error" data-vc-token-error role="status"></div>
-                    <button type="button" data-vc-token-proxy onclick="${on_add}" style="display:none;"></button>
-                </div>
-            """
-
-    @cui_new(type="element")
-    class BulkTokenImportForm:
-        _init_params = ["self", "form_id", "on_import"]
-
-        def __init__(self, form_id=None, on_import=None):
-            self.funcs = [on_import]
-            self.html = """
-                <style>
-                    .vc-bulk-import-form { display:flex; flex-direction:column; gap:10px; width:100%; min-height:210px; box-sizing:border-box; }
-                    .vc-bulk-import-form textarea { width:100%; min-height:118px; max-height:160px; resize:vertical; box-sizing:border-box; padding:10px 12px; border:1px solid rgba(255,255,255,.18); border-radius:9px; background:rgba(8,12,20,.38); color:inherit; font-family:monospace; font-size:12px; line-height:1.45; outline:none; }
-                    .vc-bulk-import-form textarea:focus { border-color:rgba(67,151,218,.85); background:rgba(8,12,20,.54); box-shadow:0 0 0 3px rgba(38,143,213,.13); }
-                    .vc-bulk-import-actions { display:flex; align-items:center; gap:8px; margin-top:auto; }
-                    .vc-bulk-import-submit { min-height:38px; border:1px solid rgba(255,255,255,.08); border-radius:8px; padding:0 14px; background:#268fd5; color:#fff; font:inherit; font-weight:600; font-size:13px; cursor:pointer; }
-                    .vc-bulk-import-submit:hover { background:#3199dd; }
-                    .vc-bulk-import-submit:disabled { cursor:wait; opacity:.65; }
-                    .vc-bulk-import-status { display:none; font-size:12px; line-height:1.35; opacity:.88; }
-                </style>
-                <div id="${data.form_id}" class="vc-bulk-import-form" data-vc-bulk-form>
-                    <textarea data-vc-bulk-textarea autocomplete="off" spellcheck="false" placeholder="One per line: token  OR  Label:token"></textarea>
-                    <div class="vc-bulk-import-actions">
-                        <button type="button" class="vc-bulk-import-submit" data-vc-bulk-submit onclick="window.VCManagerBulkImport&&window.VCManagerBulkImport.submit(this)">Import Tokens</button>
-                    </div>
-                    <div class="vc-bulk-import-status" data-vc-bulk-status role="status"></div>
-                    <button type="button" data-vc-bulk-proxy onclick="${on_import}" style="display:none;"></button>
-                </div>
-            """
-
-    class CardPager:
-        _jsinj = False
-
-        def __init__(self, card, max_height=280):
-            self.card = card
-            self.pager_id = f"cui-pager-{id(self)}"
-            self.pages = []
-            self.max_height = max_height
-
-            if not CardPager._jsinj:
-                evaluate_js(self.pg_js())
-                CardPager._jsinj = True
-
-        def create_page(self):
-            page_id = f"{self.pager_id}-page-{len(self.pages)}"
-            page_group = self.card.create_group(type="rows", gap=4, full_width=True)
-            page_group.create_ui_element(UI.PageMarker, page_id=page_id, pager_id=self.pager_id, max_height=self.max_height)
-            self.pages.append(page_id)
-            return page_group
-
-        def build(self):
-            if not self.pages:
-                return
-            evaluate_js("if (window.CUI_Pager) window.CUI_Pager.initPagers();")
-
-        @staticmethod
-        def pg_js():
-            return """
-                (function() {
-                    if (
-                        window.CUI_Pager &&
-                        window.CUI_Pager.version === 'vc-manager-pager-v3' &&
-                        window.CUI_Pager.observer
-                    ) {
-                        window.CUI_Pager.initPagers();
-                        return;
-                    }
-                    if (window.CUI_Pager && window.CUI_Pager.observer) {
-                        window.CUI_Pager.observer.disconnect();
-                    }
-                    delete window.CUI_Pager;
-
-                    const oldStyle = document.getElementById('vc-manager-pager-style');
-                    if (oldStyle) oldStyle.remove();
-
-                    const style = document.createElement('style');
-                    style.id = 'vc-manager-pager-style';
-                    style.textContent = `
-                        .cui-pager-wrapper { position: relative; overflow: hidden; width: 100%; }
-                        .cui-page {
-                            width: 100%;
-                            height: auto;
-                            position: absolute;
-                            top: 0;
-                            left: 0;
-                            transition: transform 0.4s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.3s ease-in-out;
-                            transform: translateX(100%);
-                            opacity: 0;
-                            pointer-events: none;
-                            box-sizing: border-box;
-                        }
-                        .cui-pager-controls {
-                            position: absolute !important;
-                            top: 16px !important;
-                            right: 16px !important;
-                            z-index: 10 !important;
-                            display: inline-flex !important;
-                            flex-direction: row !important;
-                            flex-wrap: nowrap !important;
-                            align-items: center !important;
-                            justify-content: center !important;
-                            gap: 6px !important;
-                            width: auto !important;
-                            min-width: 0 !important;
-                            max-width: calc(100% - 32px) !important;
-                            height: 36px !important;
-                            margin: 0 !important;
-                            padding: 3px 7px !important;
-                            box-sizing: border-box !important;
-                            white-space: nowrap !important;
-                        }
-                        .cui-pager-controls > span {
-                            display: inline-block !important;
-                            width: auto !important;
-                            min-width: 38px !important;
-                            flex: 0 0 auto !important;
-                            line-height: 1 !important;
-                            white-space: nowrap !important;
-                        }
-                        .cui-pager-controls > button {
-                            display: inline-flex !important;
-                            align-items: center !important;
-                            justify-content: center !important;
-                            flex: 0 0 24px !important;
-                            width: 24px !important;
-                            min-width: 24px !important;
-                            max-width: 24px !important;
-                            height: 28px !important;
-                            min-height: 28px !important;
-                            max-height: 28px !important;
-                            margin: 0 !important;
-                            padding: 0 !important;
-                        }
-                        @media (max-width: 640px) {
-                            .cui-pager-controls {
-                                top: 14px !important;
-                                right: 12px !important;
-                                gap: 3px !important;
-                                height: 32px !important;
-                                padding: 2px 5px !important;
-                                max-width: calc(100% - 24px) !important;
-                            }
-                            .cui-pager-controls > span {
-                                min-width: 34px !important;
-                                font-size: 12px !important;
-                            }
-                            .cui-pager-controls > button {
-                                flex-basis: 22px !important;
-                                width: 22px !important;
-                                min-width: 22px !important;
-                                max-width: 22px !important;
-                                height: 26px !important;
-                                min-height: 26px !important;
-                                max-height: 26px !important;
-                                font-size: 20px !important;
-                            }
-                        }
-                    `;
-                    document.head.appendChild(style);
-
-                    // Keep pagers that were already rendered by an older
-                    // script generation, and apply the compact mobile layout.
-                    document.querySelectorAll('.cui-pager-wrapper').forEach(wrapper => {
-                        const counter = document.getElementById(`${wrapper.id}-counter`);
-                        if (counter && counter.parentElement) {
-                            counter.parentElement.classList.add('cui-pager-controls');
-                        }
-                    });
-
-                    window.CUI_Pager = {
-                        version: 'vc-manager-pager-v3',
-                        initPagers: function() {
-                            const allMarkers = document.querySelectorAll('.cui-page-marker');
-                            const pagersToInit = new Map();
-
-                            allMarkers.forEach(marker => {
-                                const pagerId = marker.dataset.pagerId;
-                                if (document.getElementById(pagerId)) return;
-
-                                if (!pagersToInit.has(pagerId)) {
-                                    pagersToInit.set(pagerId, []);
-                                }
-                                pagersToInit.get(pagerId).push(marker);
-                            });
-
-                            pagersToInit.forEach((markers, pagerId) => {
-                                window.CUI_Pager.initialize(pagerId, markers[0]);
-                            });
-                        },
-
-                        initialize: function(pagerId, sourceMarker) {
-                            const maxHeight = parseInt(sourceMarker.dataset.maxHeight, 10);
-                            const sourceContainer = sourceMarker.parentElement;
-
-                            if (!maxHeight || sourceContainer.scrollHeight <= maxHeight + 20) {
-                                sourceMarker.remove();
-                                return;
-                            }
-
-                            const parentCard = sourceContainer.closest('.card') || sourceContainer.parentElement;
-                            if (!parentCard) return;
-                            parentCard.style.position = 'relative';
-
-                            const wrapper = document.createElement('div');
-                            wrapper.id = pagerId;
-                            wrapper.className = 'cui-pager-wrapper';
-                            wrapper.dataset.currentPage = '0';
-
-                            parentCard.insertBefore(wrapper, sourceContainer);
-
-                            const allItems = Array.from(sourceContainer.children).filter(el => el !== sourceMarker);
-                            let pages = [];
-                            const TOLERANCE = 15;
-
-                            if (allItems.length > 0) {
-                                let currentPage = document.createElement('div');
-                                currentPage.className = sourceContainer.className;
-                                currentPage.classList.add('cui-page');
-                                currentPage.style.cssText = sourceContainer.style.cssText;
-                                currentPage.style.height = 'auto';
-                                currentPage.style.maxHeight = 'none';
-
-                                wrapper.appendChild(currentPage);
-                                pages.push(currentPage);
-
-                                allItems.forEach(item => {
-                                    currentPage.appendChild(item);
-
-                                    if (currentPage.scrollHeight > (maxHeight + TOLERANCE) && currentPage.children.length > 1) {
-                                        currentPage.removeChild(item);
-
-                                        currentPage = document.createElement('div');
-                                        currentPage.className = sourceContainer.className;
-                                        currentPage.classList.add('cui-page');
-                                        currentPage.style.cssText = sourceContainer.style.cssText;
-                                        currentPage.style.height = 'auto';
-                                        currentPage.style.maxHeight = 'none';
-
-                                        wrapper.appendChild(currentPage);
-                                        currentPage.appendChild(item);
-                                        pages.push(currentPage);
-                                    }
-                                });
-                            }
-
-                            sourceContainer.remove();
-                            wrapper.dataset.totalPages = pages.length;
-
-                            if (pages.length <= 1) {
-                                if (pages.length === 1) {
-                                    const singlePage = pages[0];
-                                    singlePage.style.transition = 'none';
-                                    singlePage.style.transform = 'translateX(0%)';
-                                    singlePage.style.opacity = '1';
-                                    singlePage.style.pointerEvents = 'auto';
-                                    singlePage.style.position = 'relative';
-                                    wrapper.style.height = `${singlePage.scrollHeight}px`;
-                                    wrapper.style.position = 'static';
-                                } else {
-                                    wrapper.style.height = '0px';
-                                }
-                                return;
-                            }
-
-                            const firstPage = pages[0];
-                            const setStableHeight = () => {
-                                const stableHeight = pages.reduce((height, page) => {
-                                    return Math.max(height, page.scrollHeight);
-                                }, 0);
-                                wrapper.style.height = `${stableHeight}px`;
-                            };
-                            if (firstPage) {
-                                firstPage.style.transition = 'none';
-                                firstPage.style.transform = 'translateX(0%)';
-                                firstPage.style.opacity = '1';
-                                firstPage.style.pointerEvents = 'auto';
-                                void firstPage.offsetHeight;
-                                firstPage.style.transition = '';
-                                setStableHeight();
-                            }
-
-                            const btnStyle = "background: none; border: none; cursor: pointer; font-size: 24px; padding: 0 5px; line-height: 1; opacity: 0.75; transition: opacity 0.2s ease;";
-                            const hoverEffect = "this.style.opacity='1'";
-                            const mouseOutEffect = "this.style.opacity='0.75'";
-
-                            const newControlsHtml = `
-                                <div class="cui-pager-controls" style="background-color: rgba(30, 30, 30, 0.7); backdrop-filter: blur(4px); border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.1);">
-                                    <span id="${pagerId}-counter" style="font-family: monospace; font-size: 14px;"></span>
-                                    <button id="${pagerId}-prev" onclick="CUI_Pager.goToPage('${pagerId}', -1, true)" style="${btnStyle}" onmouseover="${hoverEffect}" onmouseout="${mouseOutEffect}">&lsaquo;</button>
-                                    <button id="${pagerId}-next" onclick="CUI_Pager.goToPage('${pagerId}', 1, true)" style="${btnStyle}" onmouseover="${hoverEffect}" onmouseout="${mouseOutEffect}">&rsaquo;</button>
-                                </div>
-                            `;
-
-                            parentCard.insertAdjacentHTML('afterbegin', newControlsHtml);
-
-                            if (typeof ResizeObserver === 'function') {
-                                const resizeObserver = new ResizeObserver(() => {
-                                    setStableHeight();
-                                });
-                                pages.forEach(p => resizeObserver.observe(p));
-                            }
-                            this.updateControls(pagerId);
-                        },
-
-                        goToPage: function(pagerId, target, isRelative = false) {
-                            const wrapper = document.getElementById(pagerId);
-                            if (!wrapper) return;
-
-                            const pages = Array.from(wrapper.querySelectorAll('.cui-page'));
-                            const totalPages = parseInt(wrapper.dataset.totalPages, 10);
-                            let currentIndex = parseInt(wrapper.dataset.currentPage, 10);
-
-                            let targetIndex = isRelative ? currentIndex + target : target;
-                            if (targetIndex < 0 || targetIndex >= totalPages || targetIndex === currentIndex) return;
-
-                            const currentPageEl = pages[currentIndex];
-                            const targetPageEl = pages[targetIndex];
-                            const direction = targetIndex > currentIndex ? 1 : -1;
-
-                            if (currentPageEl) {
-                                currentPageEl.style.transform = `translateX(${-100 * direction}%)`;
-                                currentPageEl.style.opacity = '0';
-                                currentPageEl.style.pointerEvents = 'none';
-                            }
-
-                            if (targetPageEl) {
-                                targetPageEl.style.transform = `translateX(${100 * direction}%)`;
-                                const animate = window.requestAnimationFrame || function(callback) { setTimeout(callback, 0); };
-                                animate(() => {
-                                   targetPageEl.style.transform = 'translateX(0%)';
-                                   targetPageEl.style.opacity = '1';
-                                   targetPageEl.style.pointerEvents = 'auto';
-                                });
-                            }
-
-                            wrapper.dataset.currentPage = targetIndex;
-                            this.updateControls(pagerId);
-                        },
-
-                        updateControls: function(pagerId) {
-                            const wrapper = document.getElementById(pagerId);
-                            const counter = document.getElementById(`${pagerId}-counter`);
-                            const prevBtn = document.getElementById(`${pagerId}-prev`);
-                            const nextBtn = document.getElementById(`${pagerId}-next`);
-
-                            if (!wrapper || !counter || !prevBtn || !nextBtn) return;
-
-                            const currentIndex = parseInt(wrapper.dataset.currentPage, 10);
-                            const totalPages = parseInt(wrapper.dataset.totalPages, 10);
-
-                            counter.textContent = `${currentIndex + 1} / ${totalPages}`;
-                            prevBtn.disabled = currentIndex === 0;
-                            nextBtn.disabled = currentIndex >= totalPages - 1;
-
-                            prevBtn.style.opacity = prevBtn.disabled ? '0.4' : '1';
-                            nextBtn.style.opacity = nextBtn.disabled ? '0.4' : '1';
-                            prevBtn.style.cursor = prevBtn.disabled ? 'not-allowed' : 'pointer';
-                            nextBtn.style.cursor = nextBtn.disabled ? 'not-allowed' : 'pointer';
-                        }
-                    };
-
-                    if (typeof MutationObserver === 'function' && (document.documentElement || document.body)) {
-                        const observer = new MutationObserver(window.CUI_Pager.initPagers);
-                        observer.observe(document.documentElement || document.body, { childList: true, subtree: true });
-                        window.CUI_Pager.observer = observer;
-                    }
-                    window.CUI_Pager.initPagers();
-                })();
-            """
-
-    # ==================== CUI CUSTOM COMPONENTS ====================
-
-    VC_UI_JS = """
-    (function() {
-        const uiVersion = 'vc-manager-ui-v11';
-        if (
-            window.VCManagerUIVersion === uiVersion &&
-            (window.VCManagerLayoutObserver || window.VCManagerLayoutTimer)
-        ) {
-            if (typeof window.VCManagerRefreshLayout === 'function') {
-                window.VCManagerRefreshLayout();
-            }
-            return;
-        }
-        window.VCManagerUIVersion = uiVersion;
-
-        const clearElement = function(element) {
-            if (!element) return;
-            if (typeof element.replaceChildren === 'function') element.replaceChildren();
-            else while (element.firstChild) element.removeChild(element.firstChild);
-        };
-
-        // Remove the banner left in an already-open tab by pre-fix versions.
-        const staleBanner = document.getElementById('vc_header_banner_root');
-        if (staleBanner) {
-            const staleBannerCard = staleBanner.closest('.card');
-            if (staleBannerCard) staleBannerCard.remove();
-            else staleBanner.remove();
-        }
-        const staleVisualizer = document.getElementById('vc_audio_viz_root');
-        if (staleVisualizer) staleVisualizer.remove();
-
-        let responsiveStyle = document.getElementById('vc-manager-responsive-style');
-        if (!responsiveStyle) {
-            responsiveStyle = document.createElement('style');
-            responsiveStyle.id = 'vc-manager-responsive-style';
-            document.head.appendChild(responsiveStyle);
-        }
-        responsiveStyle.textContent = `
-            .vc-managed-row, .vc-participant-pager [data-participant-rows] > div {
-                transition: background-color 160ms ease, border-color 160ms ease;
-            }
-            .vc-managed-row:hover { background: rgba(255,255,255,.025); }
-            .vc-managed-row button:focus-visible,
-            .vc-managed-accounts-pager button:focus-visible,
-            .vc-participant-pager button:focus-visible {
-                outline: 2px solid rgba(111,145,171,.92);
-                outline-offset: 2px;
-            }
-            @media (max-width: 1080px) {
-                .vc-managed-header { display: none !important; }
-                .vc-managed-row {
-                    display: grid !important;
-                    grid-template-columns: minmax(0,1fr) minmax(0,1fr) !important;
-                    gap: 10px 14px !important;
-                    min-height: 0 !important;
-                    margin-bottom: 10px;
-                    padding: 14px !important;
-                    border: 1px solid rgba(255,255,255,.08);
-                    border-radius: 10px;
-                }
-                .vc-managed-controls, .vc-managed-sessions, .vc-managed-actions {
-                    grid-column: 1 / -1;
-                    flex-wrap: wrap !important;
-                }
-                .vc-managed-sessions button { width: auto !important; min-width: 96px; }
-            }
-            @media (max-width: 640px) {
-                .vc-managed-accounts-pager, .vc-participant-pager { min-width: 0 !important; }
-                .vc-managed-row { grid-template-columns: minmax(0,1fr) !important; }
-                .vc-managed-row > * { grid-column: 1 !important; }
-                .vc-managed-controls { gap: 5px !important; }
-                .vc-managed-controls button { flex: 1 1 calc(50% - 5px); }
-                .vc-managed-sessions button { width: 100% !important; }
-                .vc-managed-actions button { min-width: 0 !important; }
-                .vc-participant-pager [data-participant-controls],
-                .vc-managed-accounts-pager [data-managed-controls] {
-                    top: 12px !important;
-                    right: 12px !important;
-                    padding: 3px 6px !important;
-                }
-            }
-        `;
-
-        const participantPager = window.VCParticipantPager || { states: {} };
-        participantPager.states = participantPager.states || {};
-        participantPager.pageSize = 4;
-        participantPager.update = function(pagerId, rows) {
-            const previous = this.states[pagerId] || { page: 0 };
-            const nextRows = Array.isArray(rows) ? rows : [];
-            const oldKey = (previous.rows || []).map(item => String(item.id || '')).join('|');
-            const newKey = nextRows.map(item => String(item.id || '')).join('|');
-            previous.rows = nextRows;
-            if (oldKey !== newKey) previous.page = 0;
-            const totalPages = Math.max(1, Math.ceil(previous.rows.length / this.pageSize));
-            previous.page = Math.min(Math.max(0, previous.page || 0), totalPages - 1);
-            this.states[pagerId] = previous;
-            this.render(pagerId);
-        };
-        participantPager.move = function(pagerId, direction) {
-            const state = this.states[pagerId] || { rows: [], page: 0 };
-            const totalPages = Math.max(1, Math.ceil(state.rows.length / this.pageSize));
-            state.page = Math.min(Math.max(0, state.page + direction), totalPages - 1);
-            this.states[pagerId] = state;
-            this.render(pagerId);
-        };
-        participantPager.select = function(pagerId, userId) {
-            const root = document.getElementById(pagerId);
-            const proxy = root && root.querySelector('[data-participant-select-proxy]');
-            if (!proxy || !userId) return;
-            const payload = JSON.stringify({ id: String(userId) });
-            proxy.value = payload;
-            proxy.setAttribute('value', payload);
-            proxy.click();
-        };
-        participantPager.render = function(pagerId) {
-            const root = document.getElementById(pagerId);
-            if (!root) return;
-
-            const state = this.states[pagerId] || { rows: [], page: 0 };
-            const rows = Array.isArray(state.rows) ? state.rows : [];
-            const totalPages = Math.max(1, Math.ceil(rows.length / this.pageSize));
-            state.page = Math.min(Math.max(0, state.page || 0), totalPages - 1);
-            this.states[pagerId] = state;
-
-            const counter = root.querySelector('[data-participant-counter]');
-            const prev = root.querySelector('[data-participant-prev]');
-            const next = root.querySelector('[data-participant-next]');
-            const body = root.querySelector('[data-participant-rows]');
-            if (!counter || !prev || !next || !body) return;
-
-            counter.textContent = `${state.page + 1} / ${totalPages}`;
-            prev.disabled = state.page === 0;
-            next.disabled = state.page >= totalPages - 1;
-            prev.style.opacity = prev.disabled ? '0.4' : '1';
-            next.style.opacity = next.disabled ? '0.4' : '1';
-            prev.style.cursor = prev.disabled ? 'not-allowed' : 'pointer';
-            next.style.cursor = next.disabled ? 'not-allowed' : 'pointer';
-            clearElement(body);
-
-            const pageRows = rows.slice(state.page * this.pageSize, (state.page + 1) * this.pageSize);
-            if (pageRows.length === 0) {
-                const empty = document.createElement('div');
-                empty.textContent = 'No active users';
-                empty.style.cssText = 'display:flex;align-items:center;justify-content:center;flex:1 1 auto;min-height:120px;font-size:13px;opacity:.72;';
-                body.appendChild(empty);
-                return;
-            }
-
-            pageRows.forEach(item => {
-                const row = document.createElement('div');
-                row.className = 'vc-participant-row';
-                row.tabIndex = 0;
-                row.setAttribute('role', 'button');
-                row.setAttribute('aria-label', `Open ${item.name || 'participant'} profile`);
-                row.style.cssText = 'display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:12px;align-items:center;flex:0 0 25%;height:25%;min-height:0;padding:8px 12px;border-bottom:1px solid rgba(255,255,255,.06);border-radius:8px;box-sizing:border-box;cursor:pointer;transition:background-color .16s ease,transform .16s ease;outline:none;';
-                row.addEventListener('mouseenter', () => { row.style.background = 'rgba(255,255,255,.055)'; });
-                row.addEventListener('mouseleave', () => { row.style.background = 'transparent'; });
-                row.addEventListener('focus', () => { row.style.background = 'rgba(255,255,255,.07)'; row.style.boxShadow = '0 0 0 2px rgba(88,101,242,.55) inset'; });
-                row.addEventListener('blur', () => { row.style.background = 'transparent'; row.style.boxShadow = 'none'; });
-                row.addEventListener('click', () => this.select(pagerId, item.id));
-                row.addEventListener('keydown', event => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault();
-                        this.select(pagerId, item.id);
-                    }
-                });
-
-                const identity = document.createElement('div');
-                identity.style.cssText = 'display:flex;align-items:center;gap:10px;min-width:0;';
-                if (item.avatar_url) {
-                    const avatar = document.createElement('img');
-                    avatar.src = item.avatar_url;
-                    avatar.alt = item.name ? `${item.name} avatar` : 'Participant avatar';
-                    avatar.style.cssText = 'width:34px;height:34px;border-radius:10px;object-fit:cover;flex:0 0 auto;';
-                    identity.appendChild(avatar);
-                }
-
-                const identityText = document.createElement('div');
-                identityText.style.cssText = 'display:flex;flex-direction:column;min-width:0;';
-                const name = document.createElement('span');
-                name.textContent = item.name || 'Unknown user';
-                name.style.cssText = 'font-size:14px;line-height:1.2;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
-                const id = document.createElement('span');
-                id.textContent = `ID: ${item.id || '-'}`;
-                id.style.cssText = 'font-size:9px;line-height:1.1;opacity:.58;overflow-wrap:anywhere;';
-                identityText.append(name, id);
-                identity.appendChild(identityText);
-
-                const stateText = document.createElement('span');
-                stateText.textContent = item.voice_state || 'Active';
-                stateText.style.cssText = 'font-size:13px;line-height:1.25;font-weight:600;overflow-wrap:anywhere;';
-                row.append(identity, stateText);
-                body.appendChild(row);
-            });
-        };
-        window.VCParticipantPager = participantPager;
-
-        const managedPager = window.VCManagedAccountsPager || { states: {} };
-        managedPager.states = managedPager.states || {};
-        managedPager.pageSize = 3;
-        managedPager.update = function(pagerId, rows) {
-            const previous = this.states[pagerId] || { page: 0 };
-            const nextRows = Array.isArray(rows) ? rows : [];
-            const oldKey = (previous.rows || []).map(item => String(item.id || '')).join('|');
-            const newKey = nextRows.map(item => String(item.id || '')).join('|');
-            previous.rows = nextRows;
-            if (oldKey !== newKey) previous.page = 0;
-            this.states[pagerId] = previous;
-            this.render(pagerId);
-        };
-        managedPager.move = function(pagerId, direction) {
-            const state = this.states[pagerId] || { rows: [], page: 0 };
-            const totalPages = Math.max(1, Math.ceil(state.rows.length / this.pageSize));
-            state.page = Math.min(Math.max(0, state.page + direction), totalPages - 1);
-            this.states[pagerId] = state;
-            this.render(pagerId);
-        };
-        managedPager.action = function(pagerId, rowId, actionName) {
-            const root = document.getElementById(pagerId);
-            const proxy = root ? root.querySelector('[data-managed-action-proxy]') : null;
-            if (!proxy) return;
-            const payload = JSON.stringify({
-                id: String(rowId || ''),
-                action: String(actionName || 'account')
-            });
-            // Keep both forms in sync. Some Nighty browser builds read the
-            // current property while others read the serialized attribute.
-            proxy.value = payload;
-            proxy.setAttribute('value', payload);
-            proxy.click();
-        };
-        managedPager.closeMenus = function() {
-            document.querySelectorAll('[data-managed-token-menu]').forEach(menu => {
-                if (menu.remove) menu.remove();
-                else if (menu.parentNode) menu.parentNode.removeChild(menu);
-            });
-            this._openMenuId = null;
-        };
-        if (!managedPager.dismissHandlerBound) {
-            document.addEventListener('click', () => managedPager.closeMenus());
-            window.addEventListener('scroll', () => managedPager.closeMenus(), true);
-            window.addEventListener('resize', () => managedPager.closeMenus());
-            document.addEventListener('keydown', event => {
-                if (event.key === 'Escape') managedPager.closeMenus();
-            });
-            managedPager.dismissHandlerBound = true;
-        }
-        managedPager.openMenu = function(pagerId, item, anchorButton) {
-            const menuKey = `${pagerId}:${item.id}`;
-            const wasOpen = this._openMenuId === menuKey;
-            this.closeMenus();
-            if (wasOpen) return;
-
-            const tokenMenu = document.createElement('div');
-            tokenMenu.dataset.managedTokenMenu = 'true';
-            tokenMenu.style.cssText = 'position:fixed;z-index:99999;min-width:146px;padding:5px;background:rgba(20,20,22,.98);border:1px solid rgba(255,255,255,.16);border-radius:9px;box-shadow:0 12px 32px rgba(0,0,0,.55);display:flex;flex-direction:column;gap:2px;';
-
-            const makeItem = (label, actionName, color) => {
-                const btn = document.createElement('button');
-                btn.type = 'button';
-                btn.textContent = label;
-                btn.style.cssText = `width:100%;border:0;background:transparent;color:${color || '#f2f3f5'};border-radius:6px;padding:8px 10px;text-align:left;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;`;
-                btn.onmouseenter = () => { btn.style.background = 'rgba(255,255,255,.08)'; };
-                btn.onmouseleave = () => { btn.style.background = 'transparent'; };
-                btn.onclick = event => {
-                    event.stopPropagation();
-                    this.closeMenus();
-                    this.action(pagerId, item.id, actionName);
-                };
-                return btn;
-            };
-
-            tokenMenu.onclick = event => event.stopPropagation();
-            tokenMenu.append(
-                makeItem('Reconnect', 'reconnect'),
-                makeItem('Copy Token', 'copy-token'),
-                makeItem('Remove Token', 'remove', '#f38ba8')
-            );
-            document.body.appendChild(tokenMenu);
-            this._openMenuId = menuKey;
-
-            const rect = anchorButton.getBoundingClientRect();
-            const menuRect = tokenMenu.getBoundingClientRect();
-            const spaceBelow = window.innerHeight - rect.bottom;
-            const openUpward = spaceBelow < menuRect.height + 12 && rect.top > menuRect.height + 12;
-            const top = openUpward
-                ? Math.max(8, rect.top - menuRect.height - 6)
-                : Math.min(window.innerHeight - menuRect.height - 8, rect.bottom + 6);
-            const left = Math.max(8, Math.min(window.innerWidth - menuRect.width - 8, rect.right - menuRect.width));
-            tokenMenu.style.top = `${Math.round(top)}px`;
-            tokenMenu.style.left = `${Math.round(left)}px`;
-        };
-        managedPager.render = function(pagerId) {
-            const root = document.getElementById(pagerId);
-            if (!root) return;
-            this.closeMenus();
-            root.dataset.managedPagerReady = 'true';
-
-            const state = this.states[pagerId] || { rows: [], page: 0 };
-            const rows = Array.isArray(state.rows) ? state.rows : [];
-            const totalPages = Math.max(1, Math.ceil(rows.length / this.pageSize));
-            state.page = Math.min(Math.max(0, state.page || 0), totalPages - 1);
-            this.states[pagerId] = state;
-
-            const counter = root.querySelector('[data-managed-counter]');
-            const prev = root.querySelector('[data-managed-prev]');
-            const next = root.querySelector('[data-managed-next]');
-            const body = root.querySelector('[data-managed-rows]');
-            if (!counter || !prev || !next || !body) return;
-
-            counter.textContent = `${state.page + 1} / ${totalPages}`;
-            prev.disabled = state.page === 0;
-            next.disabled = state.page >= totalPages - 1;
-            prev.style.opacity = prev.disabled ? '0.4' : '1';
-            next.style.opacity = next.disabled ? '0.4' : '1';
-            prev.style.cursor = prev.disabled ? 'not-allowed' : 'pointer';
-            next.style.cursor = next.disabled ? 'not-allowed' : 'pointer';
-            clearElement(body);
-
-            const pageRows = rows.slice(state.page * this.pageSize, (state.page + 1) * this.pageSize);
-            if (pageRows.length === 0) {
-                const empty = document.createElement('div');
-                empty.textContent = 'No managed accounts';
-                empty.style.cssText = 'display:flex;align-items:center;justify-content:center;flex:1 1 auto;min-height:120px;font-size:13px;opacity:.72;';
-                body.appendChild(empty);
-                return;
-            }
-
-            pageRows.forEach(item => {
-                const row = document.createElement('div');
-                row.className = 'vc-managed-row';
-                row.style.cssText = 'display:grid;grid-template-columns:minmax(140px,1.15fr) minmax(90px,.65fr) minmax(90px,.65fr) minmax(82px,.5fr) minmax(250px,1.25fr) 90px 196px;gap:10px;align-items:center;min-height:76px;padding:10px 12px;border-bottom:1px solid rgba(255,255,255,.06);box-sizing:border-box;';
-
-                const identity = document.createElement('div');
-                identity.style.cssText = 'display:flex;align-items:center;gap:10px;min-width:0;';
-                if (item.avatar_url) {
-                    const avatar = document.createElement('img');
-                    avatar.src = item.avatar_url;
-                    avatar.alt = item.name ? `${item.name} avatar` : 'Account avatar';
-                    avatar.style.cssText = 'width:34px;height:34px;border-radius:10px;object-fit:cover;flex:0 0 auto;';
-                    identity.appendChild(avatar);
-                } else {
-                    const fallback = document.createElement('div');
-                    fallback.textContent = (item.name || 'A').trim().charAt(0).toUpperCase();
-                    fallback.style.cssText = 'display:flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:10px;background:rgba(255,255,255,.08);font-weight:700;flex:0 0 auto;';
-                    identity.appendChild(fallback);
-                }
-
-                const identityText = document.createElement('div');
-                identityText.style.cssText = 'display:flex;flex-direction:column;min-width:0;';
-                const name = document.createElement('span');
-                name.textContent = item.name || 'Account';
-                name.style.cssText = 'font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
-                const id = document.createElement('span');
-                id.textContent = `ID: ${item.account_id || '-'}`;
-                id.style.cssText = 'font-size:9px;line-height:1.1;opacity:.58;overflow-wrap:anywhere;';
-                identityText.append(name, id);
-                identity.appendChild(identityText);
-
-                const server = document.createElement('span');
-                server.textContent = item.server || '-';
-                server.title = item.server || '-';
-                server.style.cssText = 'font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
-                const channel = document.createElement('span');
-                channel.textContent = item.channel || '-';
-                channel.title = item.channel || '-';
-                channel.style.cssText = 'font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
-                const status = document.createElement('div');
-                status.style.cssText = 'display:flex;flex-direction:column;min-width:0;';
-                const statusLabel = document.createElement('span');
-                statusLabel.textContent = item.status || 'Idle';
-                statusLabel.style.cssText = 'font-size:13px;font-weight:600;';
-                status.appendChild(statusLabel);
-                const metaParts = [];
-                if (typeof item.ping_ms === 'number' && item.ping_ms >= 0) {
-                    metaParts.push(`${item.ping_ms}ms`);
-                }
-                if (item.uptime) {
-                    metaParts.push(item.uptime);
-                }
-                if (metaParts.length > 0) {
-                    const statusMeta = document.createElement('span');
-                    statusMeta.textContent = metaParts.join(' · ');
-                    statusMeta.style.cssText = 'font-size:10px;line-height:1.2;opacity:.64;';
-                    status.appendChild(statusMeta);
-                }
-                if (item.error) {
-                    const statusError = document.createElement('span');
-                    statusError.textContent = item.error;
-                    statusError.title = item.error;
-                    statusError.style.cssText = 'font-size:10px;line-height:1.2;opacity:.68;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;';
-                    status.appendChild(statusError);
-                }
-
-                const controls = document.createElement('div');
-                controls.className = 'vc-managed-controls';
-                controls.style.cssText = 'display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:nowrap;';
-                const controlItems = [
-                    ['mute', 'Mute', Boolean(item.muted)],
-                    ['deaf', 'Deafen', Boolean(item.deafened)],
-                    ['stream', 'Stream', Boolean(item.streaming)],
-                    ['video', 'Camera', Boolean(item.camera_on)]
-                ];
-                controlItems.forEach(([controlName, label, active]) => {
-                    const button = document.createElement('button');
-                    button.type = 'button';
-                    button.textContent = label;
-                    button.disabled = !item.connected;
-                    button.title = item.connected
-                        ? `${active ? 'Disable' : 'Enable'} ${label.toLowerCase()} for ${item.name || 'this account'}`
-                        : 'Connect this account before changing its voice controls';
-                    button.style.cssText = 'border:1px solid rgba(255,255,255,.14);border-radius:8px;padding:7px 9px;font-size:11px;font-weight:600;white-space:nowrap;';
-                    button.style.background = active
-                        ? 'rgba(35,145,220,.32)'
-                        : 'rgba(255,255,255,.06)';
-                    button.style.opacity = button.disabled ? '0.42' : '1';
-                    button.style.cursor = button.disabled ? 'not-allowed' : 'pointer';
-                    button.onclick = () => this.action(pagerId, item.id, controlName);
-                    controls.appendChild(button);
-                });
-
-                const sessions = document.createElement('div');
-                sessions.className = 'vc-managed-sessions';
-                const sessionsButton = document.createElement('button');
-                sessionsButton.type = 'button';
-                sessionsButton.textContent = 'View Logs';
-                sessionsButton.title = `View voice sessions for ${item.name || 'this account'}`;
-                sessionsButton.style.cssText = 'width:100%;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.06);border-radius:8px;padding:7px 9px;font-size:11px;font-weight:600;white-space:nowrap;cursor:pointer;';
-                sessionsButton.onclick = () => this.action(pagerId, item.id, 'logs');
-                sessions.appendChild(sessionsButton);
-
-                const action = document.createElement('div');
-                action.className = 'vc-managed-actions';
-                action.style.cssText = 'display:flex;align-items:center;gap:6px;min-width:0;position:relative;';
-
-                const connectionButton = document.createElement('button');
-                connectionButton.type = 'button';
-                connectionButton.textContent = 'Join';
-                connectionButton.disabled = item.removable === false || item.connected;
-                connectionButton.style.cssText = 'border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.06);border-radius:8px;padding:7px 12px;font-size:12px;font-weight:600;cursor:pointer;min-width:72px;';
-                connectionButton.style.opacity = connectionButton.disabled ? '0.45' : '1';
-                connectionButton.style.cursor = connectionButton.disabled ? 'not-allowed' : 'pointer';
-                connectionButton.onclick = () => this.action(pagerId, item.id, 'join');
-
-                const leaveButton = document.createElement('button');
-                leaveButton.type = 'button';
-                leaveButton.textContent = 'Leave';
-                leaveButton.disabled = item.removable === false || (!item.connected && !item.pending);
-                leaveButton.style.cssText = 'border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.06);border-radius:8px;padding:7px 12px;font-size:12px;font-weight:600;cursor:pointer;min-width:72px;';
-                leaveButton.style.opacity = leaveButton.disabled ? '0.45' : '1';
-                leaveButton.style.cursor = leaveButton.disabled ? 'not-allowed' : 'pointer';
-                leaveButton.onclick = () => this.action(pagerId, item.id, 'leave');
-
-                const menuButton = document.createElement('button');
-                menuButton.type = 'button';
-                menuButton.textContent = String.fromCharCode(8942);
-                menuButton.title = `More actions for ${item.name || 'this account'}`;
-                menuButton.disabled = item.removable === false;
-                menuButton.style.cssText = 'display:flex;align-items:center;justify-content:center;width:34px;height:32px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.06);border-radius:8px;font-size:20px;line-height:1;cursor:pointer;';
-                menuButton.style.opacity = menuButton.disabled ? '0.45' : '1';
-                menuButton.style.cursor = menuButton.disabled ? 'not-allowed' : 'pointer';
-
-                menuButton.onclick = event => {
-                    event.stopPropagation();
-                    this.openMenu(pagerId, item, menuButton);
-                };
-
-                action.append(connectionButton, leaveButton, menuButton);
-                row.append(identity, server, channel, status, controls, sessions, action);
-                body.appendChild(row);
-            });
-        };
-        window.VCManagedAccountsPager = managedPager;
-
-        window.sizeVCManagedAccountsCard = function() {
-            const title = Array.from(document.querySelectorAll('*')).find(element =>
-                element.childElementCount === 0 && element.textContent.trim() === 'Managed Accounts'
-            );
-            const card = title ? (title.closest('.card') || title.parentElement) : null;
-            if (!card) return;
-            card.style.position = 'relative';
-            card.style.width = '100%';
-            card.style.maxWidth = 'none';
-            card.style.boxSizing = 'border-box';
-            const pagerRoot = card.querySelector('.vc-managed-accounts-pager');
-            if (pagerRoot) {
-                pagerRoot.style.width = '100%';
-                pagerRoot.style.maxWidth = '100%';
-                pagerRoot.style.minWidth = '0';
-            }
-            if (window.innerWidth < 760) {
-                card.style.height = '';
-                card.style.minHeight = '';
-                card.style.maxHeight = '';
-                return;
-            }
-            card.style.height = '360px';
-            card.style.minHeight = '360px';
-            card.style.maxHeight = '360px';
-            card.style.overflow = 'hidden';
-        };
-
-        window.sizeVCAccountSetupCards = function() {
-            const findCard = exactTitle => {
-                const title = Array.from(document.querySelectorAll('*')).find(element =>
-                    element.childElementCount === 0 && element.textContent.trim() === exactTitle
-                );
-                return title ? (title.closest('.card') || title.parentElement) : null;
-            };
-            const tokenCard = findCard('Multi-Token Accounts');
-            const destinationCard = findCard('Account Destination');
-            if (!tokenCard || !destinationCard || tokenCard.parentElement !== destinationCard.parentElement) return;
-            const row = tokenCard.parentElement;
-            row.style.display = 'grid';
-            row.style.alignItems = 'stretch';
-            row.style.gridTemplateColumns = window.innerWidth < 860
-                ? 'minmax(0, 1fr)'
-                : 'minmax(0, 1fr) minmax(0, 1fr)';
-            row.style.gap = window.innerWidth < 640 ? '12px' : '16px';
-            tokenCard.style.minWidth = '0';
-            destinationCard.style.minWidth = '0';
-            [tokenCard, destinationCard].forEach(card => {
-                card.style.width = '100%';
-                card.style.maxWidth = 'none';
-                card.querySelectorAll('input, [role="combobox"]').forEach(control => {
-                    control.style.maxWidth = '100%';
-                    control.style.minWidth = '0';
-                });
-                if (window.innerWidth < 640) {
-                    card.querySelectorAll('button').forEach(button => {
-                        button.style.minWidth = '0';
-                        button.style.maxWidth = '100%';
-                    });
-                    card.querySelectorAll('button').forEach(button => {
-                        const group = button.parentElement;
-                        const groupButtons = group
-                            ? Array.from(group.children).filter(child => child.tagName === 'BUTTON')
-                            : [];
-                        if (group && groupButtons.length > 1) {
-                            group.style.display = 'flex';
-                            group.style.flexWrap = 'wrap';
-                            group.style.gap = '8px';
-                            groupButtons.forEach(child => { child.style.flex = '1 1 120px'; });
-                        }
-                    });
-                } else {
-                    card.querySelectorAll('button').forEach(button => {
-                        button.style.flex = '';
-                        const group = button.parentElement;
-                        if (group) {
-                            group.style.flexWrap = '';
-                            group.style.gap = '';
-                        }
-                    });
-                }
-            });
-        };
-
-        window.sizeVCStatusCards = function() {
-            const findCard = exactTitle => {
-                const title = Array.from(document.querySelectorAll('*')).find(element =>
-                    element.childElementCount === 0 && element.textContent.trim() === exactTitle
-                );
-                return title ? (title.closest('.card') || title.parentElement) : null;
-            };
-            const voiceCard = findCard('Voice Status');
-            const channelCard = findCard('Channel Status');
-            if (!voiceCard || !channelCard || voiceCard.parentElement !== channelCard.parentElement) return;
-            const row = voiceCard.parentElement;
-            if (window.innerWidth < 900) {
-                row.style.display = 'grid';
-                row.style.gridTemplateColumns = 'minmax(0, 1fr)';
-                row.style.gap = window.innerWidth < 640 ? '12px' : '16px';
-                row.style.width = '100%';
-                [voiceCard, channelCard].forEach(card => {
-                    card.style.width = '100%';
-                    card.style.maxWidth = '100%';
-                    card.style.minWidth = '0';
-                    card.style.boxSizing = 'border-box';
-                });
-                voiceCard.querySelectorAll('button').forEach(button => {
-                    const group = button.parentElement;
-                    if (!group) return;
-                    group.style.display = 'flex';
-                    group.style.flexWrap = 'wrap';
-                    group.style.gap = '8px';
-                    button.style.flex = '1 1 150px';
-                    button.style.minWidth = '0';
-                });
-            } else {
-                row.style.display = '';
-                row.style.gridTemplateColumns = '';
-                row.style.gap = '';
-                row.style.width = '';
-                [voiceCard, channelCard].forEach(card => {
-                    card.style.width = '';
-                    card.style.maxWidth = '';
-                    card.style.minWidth = '';
-                    card.style.boxSizing = '';
-                });
-                voiceCard.querySelectorAll('button').forEach(button => {
-                    const group = button.parentElement;
-                    if (group) {
-                        group.style.display = '';
-                        group.style.flexWrap = '';
-                        group.style.gap = '';
-                    }
-                    button.style.flex = '';
-                    button.style.minWidth = '';
-                });
-            }
-        };
-
-        if (window.VCManagerTokenFormClickHandler) {
-            document.removeEventListener('click', window.VCManagerTokenFormClickHandler, true);
-            window.VCManagerTokenFormClickHandler = null;
-        }
-        window.wireVCManagerTokenForm = function() {};
-        window.VCManagerTokenForm = {
-            submit: function(button) {
-                if (!button || button.dataset.vcSubmitting === 'true') return;
-                const form = button && button.closest ? button.closest('[data-vc-token-form]') : null;
-                if (!form) return;
-                const tokenInput = form.querySelector('[data-vc-token-input]');
-                const nameInput = form.querySelector('[data-vc-token-name]');
-                const proxy = form.querySelector('[data-vc-token-proxy]');
-                if (!tokenInput || !proxy) return;
-                button.dataset.vcSubmitting = 'true';
-                button.disabled = true;
-                button.textContent = 'Adding...';
-                const errorNode = form.querySelector('[data-vc-token-error]');
-                if (errorNode) {
-                    errorNode.textContent = '';
-                    errorNode.style.display = 'none';
-                }
-                const payload = JSON.stringify({
-                    token: String(tokenInput.value || ''),
-                    name: nameInput ? String(nameInput.value || '') : '',
-                    request_id: (
-                        window.crypto && typeof window.crypto.randomUUID === 'function'
-                            ? window.crypto.randomUUID()
-                            : String(Date.now()) + '-' + Math.random().toString(16).slice(2)
-                    )
-                });
-                proxy.value = payload;
-                proxy.setAttribute('value', payload);
-                proxy.click();
-                proxy.value = '';
-                proxy.removeAttribute('value');
-                if (button.vcSubmitTimeout) clearTimeout(button.vcSubmitTimeout);
-                button.vcSubmitTimeout = setTimeout(() => {
-                    if (button.dataset.vcSubmitting !== 'true') return;
-                    window.VCManagerTokenForm.finish(form.id, false);
-                    const timeoutError = form.querySelector('[data-vc-token-error]');
-                    if (timeoutError) {
-                        timeoutError.textContent = 'Nighty did not receive the request. Reload this tab, then try again.';
-                        timeoutError.style.display = 'block';
-                    }
-                }, 45000);
-            },
-            finish: function(formId, shouldClear, errorMessage) {
-                const form = document.getElementById(formId);
-                if (!form) return;
-                const tokenInput = form.querySelector('[data-vc-token-input]');
-                const eyeButton = form.querySelector('[data-vc-token-eye]');
-                const nameInput = form.querySelector('[data-vc-token-name]');
-                const proxy = form.querySelector('[data-vc-token-proxy]');
-                const submitButton = form.querySelector('[data-vc-token-submit]');
-                const errorNode = form.querySelector('[data-vc-token-error]');
-                if (proxy) {
-                    proxy.value = '';
-                    proxy.removeAttribute('value');
-                }
-                if (shouldClear && tokenInput) {
-                    tokenInput.value = '';
-                    tokenInput.type = 'password';
-                    if (eyeButton) eyeButton.textContent = 'Show';
-                }
-                if (shouldClear && nameInput) nameInput.value = '';
-                if (errorNode) {
-                    if (errorMessage) {
-                        errorNode.textContent = String(errorMessage);
-                        errorNode.style.display = 'block';
-                    } else {
-                        errorNode.textContent = '';
-                        errorNode.style.display = 'none';
-                    }
-                }
-                if (submitButton) {
-                    if (submitButton.vcSubmitTimeout) clearTimeout(submitButton.vcSubmitTimeout);
-                    submitButton.vcSubmitTimeout = null;
-                    delete submitButton.dataset.vcSubmitting;
-                    submitButton.disabled = false;
-                    submitButton.textContent = 'Add Account';
-                }
-            }
-        };
-
-        window.VCManagerBulkImport = {
-            submit: function(button) {
-                if (!button || button.dataset.vcImporting === 'true') return;
-                const form = button.closest ? button.closest('[data-vc-bulk-form]') : null;
-                if (!form) return;
-                const area = form.querySelector('[data-vc-bulk-textarea]');
-                const proxy = form.querySelector('[data-vc-bulk-proxy]');
-                const statusNode = form.querySelector('[data-vc-bulk-status]');
-                if (!area || !proxy) return;
-                const rawText = String(area.value || '').trim();
-                if (!rawText) {
-                    if (statusNode) {
-                        statusNode.textContent = 'Paste at least one token first.';
-                        statusNode.style.color = '#f38ba8';
-                        statusNode.style.display = 'block';
-                    }
-                    return;
-                }
-                button.dataset.vcImporting = 'true';
-                button.disabled = true;
-                button.textContent = 'Verifying...';
-                if (statusNode) {
-                    statusNode.textContent = 'Validating tokens with Discord...';
-                    statusNode.style.color = '#94a3b8';
-                    statusNode.style.display = 'block';
-                }
-                const payload = JSON.stringify({
-                    lines: rawText,
-                    request_id: (
-                        window.crypto && typeof window.crypto.randomUUID === 'function'
-                            ? window.crypto.randomUUID()
-                            : String(Date.now()) + '-' + Math.random().toString(16).slice(2)
-                    )
-                });
-                proxy.value = payload;
-                proxy.setAttribute('value', payload);
-                proxy.click();
-                proxy.value = '';
-                proxy.removeAttribute('value');
-                if (button.vcImportTimeout) clearTimeout(button.vcImportTimeout);
-                button.vcImportTimeout = setTimeout(() => {
-                    if (button.dataset.vcImporting !== 'true') return;
-                    window.VCManagerBulkImport.finish(form.id, false, 'Import timed out. Reload the tab and try again.', true);
-                }, 120000);
-            },
-            finish: function(formId, shouldClear, message, isError) {
-                const form = document.getElementById(formId);
-                if (!form) return;
-                const area = form.querySelector('[data-vc-bulk-textarea]');
-                const proxy = form.querySelector('[data-vc-bulk-proxy]');
-                const button = form.querySelector('[data-vc-bulk-submit]');
-                const statusNode = form.querySelector('[data-vc-bulk-status]');
-                if (proxy) {
-                    proxy.value = '';
-                    proxy.removeAttribute('value');
-                }
-                if (shouldClear && area) area.value = '';
-                if (statusNode) {
-                    if (message) {
-                        statusNode.textContent = String(message);
-                        statusNode.style.color = isError ? '#f38ba8' : '#86efac';
-                        statusNode.style.display = 'block';
-                    } else {
-                        statusNode.style.display = 'none';
-                    }
-                }
-                if (button) {
-                    if (button.vcImportTimeout) clearTimeout(button.vcImportTimeout);
-                    button.vcImportTimeout = null;
-                    delete button.dataset.vcImporting;
-                    button.disabled = false;
-                    button.textContent = 'Import Tokens';
-                }
-            }
-        };
-
-        window.sizeVCParticipantCard = function() {
-            const findCard = prefix => {
-                const title = Array.from(document.querySelectorAll('*')).find(element =>
-                    element.childElementCount === 0 && element.textContent.trim().startsWith(prefix)
-                );
-                return title ? (title.closest('.card') || title.parentElement) : null;
-            };
-            const participantCard = findCard('Channel Participants');
-            const automationCard =
-                findCard('Automation & Protection') ||
-                findCard('Automation & Timers') ||
-                findCard('Follow & Timers') ||
-                findCard('Watchlist & Sniper');
-            const commandCard =
-                findCard('Command & Alert Settings') ||
-                findCard('Quick Voice Presets') ||
-                findCard('Command Settings');
-            const bottomRefCard = automationCard || commandCard;
-            const multiTokenCard = findCard('Multi-Token Accounts');
-            if (!participantCard || !bottomRefCard) return;
-            participantCard.style.position = 'relative';
-
-            if (window.innerWidth < 900) {
-                participantCard.style.height = '';
-                participantCard.style.minHeight = '';
-                participantCard.style.maxHeight = '';
-                participantCard.style.overflow = '';
-                return;
-            }
-
-            participantCard.style.height = '';
-            participantCard.style.minHeight = '';
-            participantCard.style.maxHeight = '';
-            const participantTop = participantCard.getBoundingClientRect().top;
-            const rowBottom = Math.max(
-                automationCard ? automationCard.getBoundingClientRect().bottom : 0,
-                commandCard ? commandCard.getBoundingClientRect().bottom : 0
-            );
-            const targetHeight = Math.max(260, Math.round(rowBottom - participantTop));
-            participantCard.style.height = `${targetHeight}px`;
-            participantCard.style.minHeight = `${targetHeight}px`;
-            participantCard.style.maxHeight = `${targetHeight}px`;
-            participantCard.style.overflow = 'hidden';
-            const pagerRoot = participantCard.querySelector('.vc-participant-pager');
-            if (pagerRoot) {
-                pagerRoot.style.flex = '1 1 auto';
-                pagerRoot.style.display = 'flex';
-                pagerRoot.style.flexDirection = 'column';
-                pagerRoot.style.minHeight = '0';
-                const rowsHost = pagerRoot.querySelector('[data-participant-rows]');
-                if (rowsHost) {
-                    rowsHost.style.flex = '1 1 auto';
-                    rowsHost.style.minHeight = '0';
-                    rowsHost.style.overflowY = 'auto';
-                }
-            }
-        };
-
-        window.styleParticipantIds = function() {
-            const title = Array.from(document.querySelectorAll('*')).find(element =>
-                element.childElementCount === 0 &&
-                element.textContent.trim().startsWith('Channel Participants')
-            );
-            const card = title ? (title.closest('.card') || title.parentElement) : null;
-            if (!card) return;
-
-            card.querySelectorAll('*').forEach(element => {
-                if (element.childElementCount === 0 && /^ID:\\s*\\d+$/.test(element.textContent.trim())) {
-                    element.style.fontSize = '9px';
-                    element.style.lineHeight = '1.1';
-                    element.style.opacity = '0.58';
-                    element.style.letterSpacing = '0.01em';
-                }
-            });
-        };
-
-        window.positionVCManagerTablePagers = function() {
-            ['Channel Participants', 'Managed Accounts'].forEach(titlePrefix => {
-                const title = Array.from(document.querySelectorAll('*')).find(element =>
-                    element.childElementCount === 0 &&
-                    element.textContent.trim().startsWith(titlePrefix)
-                );
-                const card = title ? (title.closest('.card') || title.parentElement) : null;
-                if (!card) return;
-
-                const counters = Array.from(card.querySelectorAll('*')).filter(element =>
-                    element.childElementCount === 0 &&
-                    /^(?:page\\s*)?\\d+\\s*(?:\\/|of)\\s*\\d+$/i.test(element.textContent.trim())
-                );
-                counters.forEach(counter => {
-                    const controls = counter.parentElement;
-                    if (!controls || controls.querySelectorAll('button').length === 0) return;
-                    card.style.position = 'relative';
-                    controls.style.position = 'absolute';
-                    controls.style.top = '16px';
-                    controls.style.right = '16px';
-                    controls.style.zIndex = '10';
-                    controls.style.margin = '0';
-                });
-            });
-        };
-
-        window.VCManagerRefreshLayout = function() {
-            window.styleParticipantIds();
-            window.positionVCManagerTablePagers();
-            window.sizeVCParticipantCard();
-            window.sizeVCManagedAccountsCard();
-            window.sizeVCAccountSetupCards();
-            window.sizeVCStatusCards();
-            window.wireVCManagerTokenForm();
-            document.querySelectorAll('.vc-managed-accounts-pager').forEach(root => {
-                if (root.dataset.managedPagerReady !== 'true') {
-                    window.VCManagedAccountsPager.render(root.id);
-                }
-            });
-        };
-
-        window.VCManagerScheduleLayout = function() {
-            if (window.VCManagerLayoutPending) return;
-            window.VCManagerLayoutPending = true;
-            let finished = false;
-            const run = function() {
-                if (finished) return;
-                finished = true;
-                window.VCManagerLayoutPending = false;
-                window.VCManagerRefreshLayout();
-            };
-            if (typeof window.requestAnimationFrame === 'function' && document.visibilityState !== 'hidden') {
-                window.requestAnimationFrame(run);
-                setTimeout(run, 160);
-            } else {
-                setTimeout(run, 0);
-            }
-        };
-
-        if (window.VCManagerLayoutObserver && typeof window.VCManagerLayoutObserver.disconnect === 'function') {
-            window.VCManagerLayoutObserver.disconnect();
-        }
-        if (window.VCManagerLayoutTimer) clearInterval(window.VCManagerLayoutTimer);
-        if (typeof MutationObserver === 'function' && (document.documentElement || document.body)) {
-            window.VCManagerLayoutObserver = new MutationObserver(window.VCManagerScheduleLayout);
-            window.VCManagerLayoutObserver.observe(document.documentElement || document.body, { childList: true, subtree: true });
-        } else {
-            window.VCManagerLayoutTimer = setInterval(window.VCManagerScheduleLayout, 1000);
-        }
-
-        setTimeout(() => {
-            window.styleParticipantIds();
-            window.positionVCManagerTablePagers();
-            window.sizeVCParticipantCard();
-            window.sizeVCManagedAccountsCard();
-            window.sizeVCAccountSetupCards();
-            window.sizeVCStatusCards();
-            window.wireVCManagerTokenForm();
-            Object.keys(window.VCParticipantPager.states).forEach(pagerId =>
-                window.VCParticipantPager.render(pagerId)
-            );
-            Object.keys(window.VCManagedAccountsPager.states).forEach(pagerId =>
-                window.VCManagedAccountsPager.render(pagerId)
-            );
-        }, 50);
-
-        if (window.VCManagerResizeHandler) window.removeEventListener('resize', window.VCManagerResizeHandler);
-        window.VCManagerResizeHandler = () => {
-            window.VCManagerScheduleLayout();
-        };
-        window.addEventListener('resize', window.VCManagerResizeHandler);
-    })();
-    """
-
-    @cui_new(type="callable", name="ChannelInfoModal")
-    class ChannelInfoModal:
-        _init_params = ["self", "channel_name", "guild_name", "channel_id", "bitrate", "user_limit", "rtc_region", "participants_count", "onClose"]
-
-        def __init__(self, channel_name="", guild_name="", channel_id="", bitrate="64 kbps", user_limit="Unlimited", rtc_region="Automatic", participants_count="0", onClose=None):
-            self.channel_name = channel_name
-            self.guild_name = guild_name
-            self.channel_id = channel_id
-            self.bitrate = bitrate
-            self.user_limit = user_limit
-            self.rtc_region = rtc_region
-            self.participants_count = participants_count
-            self.onClose = onClose
-
-            self.html = """
-            <div style="position: fixed; inset: 0; width: 100vw; height: 100vh; background: rgba(0,0,0,0.75); backdrop-filter: blur(5px); z-index: 999999; display: flex; align-items: center; justify-content: center;">
-            <div class="modal-card" style="
-                background: #000000;
-                border: 1px solid rgba(255, 255, 255, 0.16);
-                border-radius: 16px;
-                padding: 24px;
-                width: 440px;
-                max-width: 90vw;
-                box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.7);
-                font-family: inherit;
-            ">
-                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; border-bottom: 1px solid rgba(255,255,255,0.08); padding-bottom: 12px;">
-                    <span style="font-size: 16px; font-weight: 700;">Channel Telemetry</span>
-                    <button onclick="${onClose}" style="
-                        background: rgba(255,255,255,0.06);
-                        border: 1px solid rgba(255,255,255,0.1);
-                        border-radius: 8px;
-                        width: 28px;
-                        height: 28px;
-                        cursor: pointer;
-                        display: flex;
-                        align-items: center;
-                        justify-content: center;
-                        font-size: 14px;
-                    ">✕</button>
-                </div>
-
-                <div style="display: flex; flex-direction: column; gap: 12px; margin-bottom: 24px;">
-                    <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: rgba(255,255,255,0.03); border-radius: 8px;">
-                        <span style="font-size: 13px;">Channel Name</span>
-                        <span style="font-weight: 600; font-size: 13px;">#${data.channel_name}</span>
-                    </div>
-                    <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: rgba(255,255,255,0.03); border-radius: 8px;">
-                        <span style="font-size: 13px;">Server (Guild)</span>
-                        <span style="font-weight: 600; font-size: 13px;">${data.guild_name}</span>
-                    </div>
-                    <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: rgba(255,255,255,0.03); border-radius: 8px;">
-                        <span style="font-size: 13px;">Channel ID</span>
-                        <span style="font-family: monospace; font-size: 12px;">${data.channel_id}</span>
-                    </div>
-                    <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: rgba(255,255,255,0.03); border-radius: 8px;">
-                        <span style="font-size: 13px;">Audio Bitrate</span>
-                        <span style="font-weight: 600; font-size: 13px;">${data.bitrate}</span>
-                    </div>
-                    <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: rgba(255,255,255,0.03); border-radius: 8px;">
-                        <span style="font-size: 13px;">User Limit</span>
-                        <span style="font-weight: 600; font-size: 13px;">${data.user_limit}</span>
-                    </div>
-                    <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: rgba(255,255,255,0.03); border-radius: 8px;">
-                        <span style="font-size: 13px;">RTC Region</span>
-                        <span style="font-weight: 600; font-size: 13px;">${data.rtc_region}</span>
-                    </div>
-                    <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: rgba(255,255,255,0.03); border-radius: 8px;">
-                        <span style="font-size: 13px;">Active Occupancy</span>
-                        <span style="font-weight: 600; font-size: 13px;">${data.participants_count} users</span>
-                    </div>
-                </div>
-
-                <div style="display: flex; justify-content: flex-end;">
-                    <button onclick="${onClose}" style="
-                        background: #4f46e5;
-                        border: none;
-                        padding: 8px 18px;
-                        border-radius: 8px;
-                        font-weight: 600;
-                        font-size: 13px;
-                        cursor: pointer;
-                        box-shadow: 0 4px 12px rgba(79, 70, 229, 0.4);
-                    ">Close</button>
-                </div>
-            </div>
-            </div>
-            """
-
-        def create_js(self):
-            return "element.style.opacity = '0'; element.style.transition = 'opacity 0.15s ease-out'; requestAnimationFrame(() => element.style.opacity = '1');"
-
-        def remove_js(self):
-            return "element.style.opacity = '0';"
-
-
-    @cui_new(type="callable", name="SessionHistoryModal")
-    class SessionHistoryModal:
-        _init_params = ["self", "title", "sessions_json", "total_vc_time", "onClear", "onClose"]
-
-        def __init__(self, title="Voice Session History", sessions_json="[]", total_vc_time="0s", onClear=None, onClose=None):
-            self.title = title
-            self.sessions_json = sessions_json
-            self.total_vc_time = total_vc_time
-            self.onClear = onClear
-            self.onClose = onClose
-
-            self.html = """
-            <div style="position: fixed; inset: 0; width: 100vw; height: 100vh; background: rgba(0,0,0,0.75); backdrop-filter: blur(5px); z-index: 999999; display: flex; align-items: center; justify-content: center;">
-            <div class="modal-card" style="
-                background: #000000;
-                border: 1px solid rgba(255, 255, 255, 0.16);
-                border-radius: 16px;
-                padding: 24px;
-                width: 520px;
-                max-width: 90vw;
-                box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.7);
-                font-family: inherit;
-            ">
-                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; border-bottom: 1px solid rgba(255,255,255,0.08); padding-bottom: 12px;">
-                    <span style="font-size: 16px; font-weight: 700;">${data.title}</span>
-                    <div style="display: flex; align-items: center; gap: 10px;">
-                        <span style="font-size: 12px;">Total: <strong>${data.total_vc_time}</strong></span>
-                        <button onclick="${onClose}" style="
-                            background: rgba(255,255,255,0.06);
-                            border: 1px solid rgba(255,255,255,0.1);
-                            border-radius: 8px;
-                            width: 28px;
-                            height: 28px;
-                            cursor: pointer;
-                            display: flex;
-                            align-items: center;
-                            justify-content: center;
-                            font-size: 14px;
-                        ">✕</button>
-                    </div>
-                </div>
-
-                <div id="cui_session_history_list" style="
-                    max-height: 280px;
-                    overflow-y: auto;
-                    display: flex;
-                    flex-direction: column;
-                    gap: 8px;
-                    margin-bottom: 20px;
-                    padding-right: 4px;
-                ">
-                    <!-- Session rows inserted dynamically -->
-                </div>
-
-                <div style="display: flex; justify-content: space-between; align-items: center;">
-                    <button onclick="${onClear}" style="
-                        background: rgba(239, 68, 68, 0.15);
-                        border: 1px solid rgba(239, 68, 68, 0.3);
-                        padding: 8px 14px;
-                        border-radius: 8px;
-                        font-weight: 600;
-                        font-size: 12px;
-                        cursor: pointer;
-                    ">Clear Logs</button>
-                    <button onclick="${onClose}" style="
-                        background: #4f46e5;
-                        border: none;
-                        padding: 8px 18px;
-                        border-radius: 8px;
-                        font-weight: 600;
-                        font-size: 13px;
-                        cursor: pointer;
-                    ">Close</button>
-                </div>
-            </div>
-            </div>
-            """
-
-        def create_js(self):
-            return """
-            try {
-                const list = element.querySelector('#cui_session_history_list');
-                const sessions = JSON.parse(${data.sessions_json});
-                const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({
-                    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;'
-                })[char]);
-                if (list) {
-                    list.innerHTML = '';
-                    if (!sessions || sessions.length === 0) {
-                        list.innerHTML = '<div style="text-align: center; padding: 24px; font-size: 13px;">No voice sessions</div>';
-                    } else {
-                        sessions.slice().reverse().slice(0, 30).forEach(s => {
-                            const row = document.createElement('div');
-                            row.style.cssText = 'display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.05); border-radius: 8px;';
-                            const cName = s.channel_name || 'Channel';
-                            const gName = s.guild_name || 'Server';
-                            const durationSeconds = Math.max(0, Math.round(Number(s.duration_seconds) || 0));
-                            const hours = Math.floor(durationSeconds / 3600);
-                            const minutes = Math.floor((durationSeconds % 3600) / 60);
-                            const seconds = durationSeconds % 60;
-                            const dur = hours > 0
-                                ? `${hours}h ${minutes}m ${seconds}s`
-                                : (minutes > 0 ? `${minutes}m ${seconds}s` : `${seconds}s`);
-                            const formatTime = value => {
-                                if (!value) return 'Unknown';
-                                const parsed = new Date(value);
-                                return Number.isNaN(parsed.getTime()) ? String(value) : parsed.toLocaleString();
-                            };
-                            const joined = formatTime(s.start_time);
-                            const endedValue = s.end_time || s.timestamp;
-                            const left = endedValue ? formatTime(endedValue) : 'Still connected';
-                            row.style.alignItems = 'flex-start';
-                            row.innerHTML = '<div style="min-width:0;"><div style="font-weight:600;font-size:13px;">#' + escapeHtml(cName) + '</div><div style="font-size:11px;margin-top:2px;">' + escapeHtml(gName) + '</div><div style="font-size:11px;margin-top:6px;line-height:1.45;"><strong>Joined:</strong> ' + escapeHtml(joined) + '<br><strong>Left:</strong> ' + escapeHtml(left) + '</div></div><div style="flex:0 0 auto;background:rgba(255,255,255,0.06);font-weight:700;font-size:12px;padding:3px 8px;border-radius:6px;">' + escapeHtml(dur) + '</div>';
-                            list.appendChild(row);
-                        });
-                    }
-                }
-            } catch(e) { console.error('SessionHistoryModal populate error:', e); }
-            element.style.opacity = '0';
-            element.style.transition = 'opacity 0.15s ease-out';
-            requestAnimationFrame(() => element.style.opacity = '1');
-            """
-
-        def remove_js(self):
-            return "element.style.opacity = '0';"
-
-
-    @cui_new(type="callable", name="ParticipantProfileModal")
-    class ParticipantProfileModal:
-        _init_params = ["self", "profile_json", "onClose"]
-
-        def __init__(self, profile_json="{}", onClose=None):
-            self.html = """
-            <div style="position:fixed;inset:0;z-index:999999;display:flex;align-items:center;justify-content:center;box-sizing:border-box;padding:20px;background:rgba(0,0,0,.76);backdrop-filter:blur(7px);-webkit-backdrop-filter:blur(7px)">
-            <style>
-                .vc-profile-card{--profile-accent:#5865f2;position:relative;width:min(600px,94vw);max-height:min(860px,92vh);overflow:hidden;border:1px solid rgba(255,255,255,.14);border-radius:18px;background:#111214;color:#f2f3f5;box-shadow:0 28px 80px rgba(0,0,0,.62);font-family:inherit}
-                .vc-profile-scroll{max-height:min(860px,92vh);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
-                .vc-profile-banner{position:relative;height:150px;overflow:hidden;background:linear-gradient(125deg,var(--profile-accent),#232428 78%);background-position:center;background-size:cover}
-                .vc-profile-effect{position:absolute;inset:0;z-index:2;pointer-events:none;overflow:hidden}
-                .vc-profile-effect img,.vc-profile-effect video{width:100%;height:100%;display:block;object-fit:cover;pointer-events:none}
-                .vc-profile-close{position:absolute;top:14px;right:14px;z-index:8;width:34px;height:34px;display:grid;place-items:center;border:1px solid rgba(255,255,255,.18);border-radius:50%;background:rgba(15,16,18,.72);color:#fff;cursor:pointer;font:600 18px/1 inherit;backdrop-filter:blur(4px)}
-                .vc-profile-head{position:relative;padding:0 22px 18px}.vc-profile-avatar-wrap{position:relative;width:104px;height:104px;margin-top:-52px;z-index:3}
-                .vc-profile-avatar{width:92px;height:92px;margin:6px;border:6px solid #111214;border-radius:50%;box-sizing:border-box;object-fit:cover;background:#232428}
-                .vc-profile-decoration{position:absolute;inset:-4px;width:112px;height:112px;object-fit:contain;pointer-events:none}.vc-profile-status{position:absolute;right:11px;bottom:10px;width:18px;height:18px;border:4px solid #111214;border-radius:50%;background:#23a55a}
-                .vc-profile-identity{margin-top:10px;min-width:0}.vc-profile-name-line{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.vc-profile-display-name{margin:0;font-size:24px;line-height:1.2;font-weight:800;overflow-wrap:anywhere}.vc-profile-username{margin-top:3px;color:#b5bac1;font-size:14px;overflow-wrap:anywhere}
-                .vc-profile-tag{display:none;align-items:center;gap:5px;max-width:100%;padding:4px 8px;border:1px solid rgba(255,255,255,.12);border-radius:8px;background:#232428;color:#dbdee1;font-size:12px;font-weight:700}.vc-profile-tag img{width:16px;height:16px;object-fit:contain}.vc-profile-pronouns{margin-top:8px;color:#dbdee1;font-size:13px}.vc-profile-badges{display:flex;align-items:center;flex-wrap:wrap;gap:5px;margin-top:10px}.vc-profile-badge{width:22px;height:22px;object-fit:contain}
-                .vc-profile-body{display:flex;flex-direction:column;gap:12px;padding:0 22px 22px}.vc-profile-section{padding:14px;border:1px solid rgba(255,255,255,.09);border-radius:12px;background:#1e1f22}.vc-profile-section-title{margin:0 0 9px;color:#f2f3f5;font-size:12px;line-height:1;font-weight:800;letter-spacing:.04em;text-transform:uppercase}.vc-profile-bio{margin:0;color:#dbdee1;font-size:14px;line-height:1.48;overflow-wrap:anywhere}.vc-profile-bio a{color:#00a8fc;text-decoration:none}.vc-profile-bio a:hover{text-decoration:underline}.vc-profile-bio code{padding:2px 5px;border-radius:4px;background:#111214;font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace}.vc-profile-bio pre{max-width:100%;margin:8px 0;padding:10px;overflow-x:auto;border:1px solid rgba(255,255,255,.08);border-radius:7px;background:#111214;white-space:pre-wrap}.vc-profile-bio pre code{padding:0;background:transparent}.vc-profile-bio blockquote{margin:4px 0;padding-left:10px;border-left:3px solid #4e5058;color:#b5bac1}.vc-profile-bio .vc-custom-emoji{width:22px;height:22px;vertical-align:-6px;object-fit:contain}.vc-profile-bio .vc-markdown-spoiler{border-radius:3px;background:#111214;color:transparent;cursor:pointer;user-select:none}.vc-profile-bio .vc-markdown-spoiler.is-visible{background:rgba(255,255,255,.08);color:inherit;user-select:text}
-                .vc-profile-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.vc-profile-fact{min-width:0;padding:10px;border-radius:9px;background:#2b2d31}.vc-profile-fact-label{display:block;margin-bottom:4px;color:#949ba4;font-size:11px;font-weight:700;text-transform:uppercase}.vc-profile-fact-value{display:block;color:#f2f3f5;font-size:13px;line-height:1.35;overflow-wrap:anywhere}
-                .vc-profile-chips{display:flex;flex-wrap:wrap;gap:6px}.vc-profile-chip{max-width:100%;padding:5px 8px;border-radius:6px;background:#2b2d31;color:#dbdee1;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.vc-profile-history{display:flex;flex-direction:column;gap:7px;max-height:270px;overflow-y:auto;padding-right:2px}.vc-profile-session{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;padding:10px;border-radius:9px;background:#2b2d31}.vc-profile-session-main{min-width:0}.vc-profile-session-channel{font-size:13px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.vc-profile-session-meta{margin-top:4px;color:#b5bac1;font-size:11px;line-height:1.4}.vc-profile-session-duration{align-self:start;padding:3px 7px;border-radius:6px;background:#111214;font:700 11px/1.4 monospace;white-space:nowrap}.vc-profile-note{color:#b5bac1;font-size:12px;line-height:1.45}
-                @media(max-width:560px){.vc-profile-card{width:calc(100vw - 20px);max-height:90vh}.vc-profile-scroll{max-height:90vh}.vc-profile-banner{height:126px}.vc-profile-head,.vc-profile-body{padding-left:16px;padding-right:16px}.vc-profile-facts{grid-template-columns:minmax(0,1fr)}}
-                @media(prefers-reduced-motion:reduce){.vc-profile-effect video{display:none}}
-            </style>
-            <div class="vc-profile-card" data-vc-participant-profile role="dialog" aria-modal="true" aria-label="Participant profile">
-                <button class="vc-profile-close" type="button" aria-label="Close profile" onclick="${onClose}">&times;</button>
-                <div class="vc-profile-scroll">
-                    <div class="vc-profile-banner" data-profile-banner><div class="vc-profile-effect" data-profile-effect hidden><img data-profile-effect-image alt="Profile effect" hidden><video data-profile-effect-video autoplay muted loop playsinline hidden></video></div></div>
-                    <div class="vc-profile-head">
-                        <div class="vc-profile-avatar-wrap"><img class="vc-profile-avatar" data-profile-avatar alt="User avatar"><img class="vc-profile-decoration" data-profile-decoration alt="" hidden><span class="vc-profile-status"></span></div>
-                        <div class="vc-profile-identity"><div class="vc-profile-name-line"><h2 class="vc-profile-display-name" data-profile-display-name>User</h2><span class="vc-profile-tag" data-profile-tag><img data-profile-tag-badge alt=""><span data-profile-tag-text></span></span></div><div class="vc-profile-username" data-profile-username></div><div class="vc-profile-pronouns" data-profile-pronouns hidden></div><div class="vc-profile-badges" data-profile-badges hidden></div></div>
-                    </div>
-                    <div class="vc-profile-body">
-                        <section class="vc-profile-section" data-about-section><h3 class="vc-profile-section-title">About Me</h3><p class="vc-profile-bio" data-profile-bio></p></section>
-                        <section class="vc-profile-section"><h3 class="vc-profile-section-title">Profile</h3><div class="vc-profile-facts" data-profile-facts></div></section>
-                        <section class="vc-profile-section" data-roles-section hidden><h3 class="vc-profile-section-title">Roles</h3><div class="vc-profile-chips" data-profile-roles></div></section>
-                        <section class="vc-profile-section" data-connections-section hidden><h3 class="vc-profile-section-title">Connections</h3><div class="vc-profile-chips" data-profile-connections></div></section>
-                        <section class="vc-profile-section"><h3 class="vc-profile-section-title">Shared Voice Activity</h3><div class="vc-profile-note" data-history-summary></div><div class="vc-profile-history" data-profile-history style="margin-top:10px"></div></section>
-                        <div class="vc-profile-note" data-profile-note hidden></div>
-                    </div>
-                </div>
-            </div></div>
-            """
-
-        def create_js(self):
-            return r"""
-            try {
-                const profile=JSON.parse(${data.profile_json})||{};
-                const q=s=>element.querySelector(s);
-                const setText=(s,v)=>{const n=q(s);if(n)n.textContent=v==null?'':String(v)};
-                const safeUrl=v=>{const u=String(v||'').trim();return /^(https?:|data:image\/)/i.test(u)?u:''};
-                const fmtDuration=v=>{let s=Math.max(0,Math.round(Number(v)||0));const h=Math.floor(s/3600);s%=3600;const m=Math.floor(s/60);s%=60;return h?`${h}h ${m}m`:(m?`${m}m ${s}s`:`${s}s`)};
-                const fmtDate=v=>{if(!v)return'Unknown';const d=new Date(v);return Number.isNaN(d.getTime())?String(v):d.toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'})};
-                const renderDiscordMarkdown=value=>{
-                    const escapeHtml=input=>String(input||'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[char]));
-                    const saved=[];
-                    const hold=html=>`\u0000VC${saved.push(html)-1}\u0000`;
-                    let output=escapeHtml(value).replace(/\r\n?/g,'\n');
-                    output=output.replace(/```(?:([a-zA-Z0-9_+.-]+)\n)?([\s\S]*?)```/g,(_,language,code)=>hold(`<pre${language?` data-language="${language}"`:''}><code>${code}</code></pre>`));
-                    output=output.replace(/`([^`\n]+)`/g,(_,code)=>hold(`<code>${code}</code>`));
-                    output=output.replace(/&lt;(a?):([A-Za-z0-9_]{2,32}):(\d{15,22})&gt;/g,(_,animated,name,id)=>hold(`<img class="vc-custom-emoji" src="https://cdn.discordapp.com/emojis/${id}.${animated?'gif':'webp'}?size=48&amp;quality=lossless" alt=":${name}:" title=":${name}:" loading="lazy">`));
-                    output=output.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,(_,label,url)=>hold(`<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`));
-                    output=output.replace(/\*\*([^\n*][\s\S]*?)\*\*/g,'<strong>$1</strong>');
-                    output=output.replace(/__([^\n_][\s\S]*?)__/g,'<u>$1</u>');
-                    output=output.replace(/~~([^\n~][\s\S]*?)~~/g,'<s>$1</s>');
-                    output=output.replace(/\|\|([^\n|][\s\S]*?)\|\|/g,'<span class="vc-markdown-spoiler" role="button" tabindex="0">$1</span>');
-                    output=output.replace(/(^|[^*])\*([^*\n]+)\*/g,'$1<em>$2</em>');
-                    output=output.replace(/(^|[^_])_([^_\n]+)_/g,'$1<em>$2</em>');
-                    output=output.split('\n').map(line=>line.startsWith('&gt; ')?`<blockquote>${line.slice(5)}</blockquote>`:line).join('<br>');
-                    output=output.replace(/\u0000VC(\d+)\u0000/g,(_,index)=>saved[Number(index)]||'');
-                    return output;
-                };
-                const card=q('.vc-profile-card');if(card&&profile.accent_color)card.style.setProperty('--profile-accent',String(profile.accent_color));
-                const banner=q('[data-profile-banner]'),bannerUrl=safeUrl(profile.banner_url);if(banner&&bannerUrl)banner.style.backgroundImage='linear-gradient(to bottom,transparent 50%,rgba(0,0,0,.14)),url('+JSON.stringify(bannerUrl)+')';
-                const effect=q('[data-profile-effect]'),effectUrl=safeUrl(profile.profile_effect_url);if(effect&&effectUrl){const video=q('[data-profile-effect-video]'),image=q('[data-profile-effect-image]');if(video&&/\.(?:mp4|webm)(?:$|[?#])/i.test(effectUrl)){video.src=effectUrl;video.hidden=false;video.play().catch(()=>{video.hidden=true;if(image){image.src=effectUrl;image.hidden=false}})}else if(image){image.src=effectUrl;image.hidden=false}effect.hidden=false}
-                const avatar=q('[data-profile-avatar]'),avatarUrl=safeUrl(profile.avatar_url);if(avatar){if(avatarUrl)avatar.src=avatarUrl;avatar.alt=`${profile.display_name||'User'} avatar`}
-                const decoration=q('[data-profile-decoration]'),decorationUrl=safeUrl(profile.decoration_url);if(decoration&&decorationUrl){decoration.src=decorationUrl;decoration.hidden=false}
-                const status=q('.vc-profile-status');if(status&&profile.status_color)status.style.background=String(profile.status_color);
-                setText('[data-profile-display-name]',profile.display_name||profile.username||'Unknown user');setText('[data-profile-username]',profile.username_line||profile.username||'');
-                const pronouns=q('[data-profile-pronouns]');if(pronouns&&profile.pronouns){pronouns.textContent=profile.pronouns;pronouns.hidden=false}
-                const tag=q('[data-profile-tag]');if(tag&&profile.server_tag){setText('[data-profile-tag-text]',profile.server_tag);const badge=q('[data-profile-tag-badge]'),url=safeUrl(profile.server_badge_url);if(badge&&url)badge.src=url;else if(badge)badge.hidden=true;tag.style.display='inline-flex'}
-                const badges=q('[data-profile-badges]');(Array.isArray(profile.badges)?profile.badges:[]).forEach(item=>{const url=safeUrl(item&&item.url);if(!badges||!url)return;const img=document.createElement('img');img.className='vc-profile-badge';img.src=url;img.alt=String(item.description||'Profile badge');img.title=img.alt;badges.appendChild(img)});if(badges&&badges.children.length)badges.hidden=false;
-                const bio=String(profile.bio||'').trim(),about=q('[data-about-section]'),bioNode=q('[data-profile-bio]');if(bio&&bioNode){bioNode.innerHTML=renderDiscordMarkdown(bio);bioNode.querySelectorAll('.vc-markdown-spoiler').forEach(spoiler=>{const toggle=()=>spoiler.classList.toggle('is-visible');spoiler.addEventListener('click',toggle);spoiler.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();toggle()}})})}else if(about)about.hidden=true;
-                const facts=q('[data-profile-facts]');[['Voice State',profile.voice_state||'Active'],['Discord Member Since',fmtDate(profile.created_at)],['Server Member Since',fmtDate(profile.joined_at)],['User ID',profile.user_id||'-'],['Mutual Servers',profile.mutual_guilds_count],['Mutual Friends',profile.mutual_friends_count]].filter(i=>i[1]!==null&&i[1]!==undefined&&i[1]!=='').forEach(([label,value])=>{if(!facts)return;const box=document.createElement('div');box.className='vc-profile-fact';const key=document.createElement('span');key.className='vc-profile-fact-label';key.textContent=label;const val=document.createElement('span');val.className='vc-profile-fact-value';val.textContent=String(value);box.append(key,val);facts.appendChild(box)});
-                const roles=q('[data-profile-roles]');(Array.isArray(profile.roles)?profile.roles:[]).forEach(role=>{if(!roles)return;const chip=document.createElement('span');chip.className='vc-profile-chip';chip.textContent=String(role||'');roles.appendChild(chip)});const rolesSection=q('[data-roles-section]');if(rolesSection&&roles&&roles.children.length)rolesSection.hidden=false;
-                const connections=q('[data-profile-connections]');(Array.isArray(profile.connections)?profile.connections:[]).forEach(connection=>{if(!connections)return;const chip=document.createElement('span');chip.className='vc-profile-chip';chip.textContent=String(connection||'');connections.appendChild(chip)});const connectionsSection=q('[data-connections-section]');if(connectionsSection&&connections&&connections.children.length)connectionsSection.hidden=false;
-                const sessions=Array.isArray(profile.shared_sessions)?profile.shared_sessions.slice().reverse():[],total=Math.max(0,Number(profile.shared_total_seconds)||0);setText('[data-history-summary]',sessions.length?`${sessions.length} shared session${sessions.length===1?'':'s'} · ${fmtDuration(total)} together`:'No shared voice sessions have been recorded yet.');const history=q('[data-profile-history]');sessions.forEach(session=>{if(!history)return;const row=document.createElement('div');row.className='vc-profile-session';const main=document.createElement('div');main.className='vc-profile-session-main';const channel=document.createElement('div');channel.className='vc-profile-session-channel';channel.textContent=`#${session.channel_name||'voice-channel'} · ${session.guild_name||'Server'}`;const meta=document.createElement('div');meta.className='vc-profile-session-meta';meta.textContent=`${session.end_time?'Shared':'Currently sharing'} · ${fmtDate(session.start_time)}`;const time=document.createElement('span');time.className='vc-profile-session-duration';time.textContent=fmtDuration(session.duration_seconds);main.append(channel,meta);row.append(main,time);history.appendChild(row)});
-                const note=q('[data-profile-note]');if(note&&profile.fetch_note){note.textContent=String(profile.fetch_note);note.hidden=false}
-            }catch(error){console.error('ParticipantProfileModal populate error:',error)}
-            element.style.opacity='0';element.style.transition='opacity .16s ease-out';requestAnimationFrame(()=>element.style.opacity='1');
-            """
-
-        def remove_js(self):
-            return "element.style.opacity = '0';"
-
-
-    @cui_new(type="callable", name="UpdateAvailableModal")
-    class UpdateAvailableModal:
-        _init_params = ["self", "current_version", "latest_version", "project_url"]
-
-        def __init__(self, current_version=None, latest_version=None, project_url=None):
-            self.html = """
-                <div style="position:fixed;inset:0;width:100vw;height:100vh;z-index:999999;display:flex;align-items:center;justify-content:center;padding:14px;background:rgba(0,0,0,.72);backdrop-filter:blur(5px);">
-                <div style="width:min(430px,calc(100vw - 28px));padding:22px;background:#101214;border:1px solid rgba(255,255,255,.13);border-radius:12px;box-shadow:0 24px 70px rgba(0,0,0,.55);">
-                    <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:18px;">
-                        <div>
-                            <div style="font-size:18px;font-weight:700;letter-spacing:-.02em;">VC Manager update available</div>
-                            <div style="margin-top:6px;font-size:13px;line-height:1.45;opacity:.74;">Your script is v${data.current_version}. The latest version is v${data.latest_version}.</div>
-                        </div>
-                        <button type="button" data-cui-close aria-label="Close update notice" style="width:30px;height:30px;border:1px solid rgba(255,255,255,.14);border-radius:8px;background:rgba(255,255,255,.05);cursor:pointer;font-size:18px;">&times;</button>
-                    </div>
-                    <div style="margin-top:16px;padding:12px 14px;border-radius:9px;background:rgba(255,255,255,.045);font-size:13px;line-height:1.45;">Open the repository, copy the latest <strong>VCManager.py</strong>, and replace the current Nighty script.</div>
-                    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:18px;">
-                        <button type="button" data-cui-close style="padding:9px 13px;border:1px solid rgba(255,255,255,.14);border-radius:8px;background:transparent;cursor:pointer;font-weight:600;">Later</button>
-                        <a href="${data.project_url}" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;padding:9px 13px;border-radius:8px;background:#4a6d88;text-decoration:none;font-weight:700;">Open repository</a>
-                    </div>
-                </div>
-                </div>
-            """
-
-        def create_js(self):
-            return """
-            element.querySelectorAll('[data-cui-close]').forEach(button => {
-                button.addEventListener('click', () => element.remove());
-            });
-            """
-
-        def remove_js(self):
-            return "element.style.opacity = '0';"
-
-    @cui_new(type="callable", name="AnalyticsModal")
-    class AnalyticsModal:
-        _init_params = ["self", "analytics_json", "onClose"]
-
-        def __init__(self, analytics_json=None, onClose=None):
-            self.funcs = [onClose]
-            self.html = """
-                <div style="position:fixed;inset:0;width:100vw;height:100vh;z-index:999999;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,.72);backdrop-filter:blur(6px);">
-                    <style>
-                        .vc-an-card{width:min(640px,95vw);max-height:86vh;display:flex;flex-direction:column;gap:14px;padding:20px;border-radius:14px;background:#161820;border:1px solid rgba(255,255,255,.1);box-shadow:0 24px 60px rgba(0,0,0,.55);color:#f2f3f5;overflow:hidden;box-sizing:border-box;font-family:inherit;}
-                        .vc-an-head{display:flex;align-items:center;justify-content:space-between;gap:12px;}
-                        .vc-an-title{font-size:17px;font-weight:700;margin:0;}
-                        .vc-an-sub{font-size:12px;opacity:.68;margin-top:2px;}
-                        .vc-an-close{border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.06);color:#f2f3f5;border-radius:8px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;}
-                        .vc-an-close:hover{background:rgba(255,255,255,.12);}
-                        .vc-an-scroll{overflow-y:auto;display:flex;flex-direction:column;gap:14px;padding-right:4px;}
-                        .vc-an-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;}
-                        .vc-an-kpi{padding:10px 12px;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.07);}
-                        .vc-an-kpi-lbl{font-size:10px;text-transform:uppercase;letter-spacing:.05em;opacity:.62;}
-                        .vc-an-kpi-val{font-size:15px;font-weight:700;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-                        .vc-an-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;}
-                        .vc-an-box{padding:12px;border-radius:10px;background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.07);display:flex;flex-direction:column;gap:8px;}
-                        .vc-an-box h4{margin:0;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;opacity:.75;}
-                        .vc-an-row{display:flex;flex-direction:column;gap:4px;}
-                        .vc-an-row-top{display:flex;justify-content:space-between;gap:8px;font-size:12px;}
-                        .vc-an-row-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;}
-                        .vc-an-row-val{opacity:.72;flex:0 0 auto;font-family:monospace;font-size:11px;}
-                        .vc-an-bar-bg{height:5px;border-radius:99px;background:rgba(255,255,255,.08);overflow:hidden;}
-                        .vc-an-bar-fill{height:100%;border-radius:99px;background:#3b82f6;}
-                        .vc-an-hours{display:grid;grid-template-columns:repeat(24,minmax(0,1fr));gap:3px;align-items:end;height:68px;padding-top:6px;}
-                        .vc-an-hbar{background:#3b82f6;border-radius:3px 3px 0 0;min-height:3px;opacity:.85;transition:opacity .15s;}
-                        .vc-an-hbar:hover{opacity:1;}
-                        .vc-an-hlabels{display:flex;justify-content:space-between;font-size:10px;opacity:.55;font-family:monospace;}
-                        .vc-an-empty{font-size:12px;opacity:.6;padding:6px 0;}
-                        @media (max-width:600px){.vc-an-kpis{grid-template-columns:repeat(2,minmax(0,1fr));}.vc-an-grid{grid-template-columns:1fr;}}
-                    </style>
-                    <div class="vc-an-card">
-                        <div class="vc-an-head">
-                            <div>
-                                <h3 class="vc-an-title">Voice Analytics</h3>
-                                <div class="vc-an-sub" data-an-sub>Tracked voice breakdown</div>
-                            </div>
-                            <button type="button" class="vc-an-close" onclick="${onClose}">Close</button>
-                        </div>
-                        <div class="vc-an-scroll">
-                            <div class="vc-an-kpis" data-an-kpis></div>
-                            <div class="vc-an-box">
-                                <h4>Peak Hours (24h)</h4>
-                                <div class="vc-an-hours" data-an-hours></div>
-                                <div class="vc-an-hlabels"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>23:00</span></div>
-                            </div>
-                            <div class="vc-an-grid">
-                                <div class="vc-an-box"><h4>Top Servers</h4><div data-an-servers></div></div>
-                                <div class="vc-an-box"><h4>Top Channels</h4><div data-an-channels></div></div>
-                            </div>
-                            <div class="vc-an-box">
-                                <h4>Top Shared-VC Friends</h4>
-                                <div data-an-friends></div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            """
-
-        def create_js(self):
-            return """
-            try {
-                const stats = JSON.parse(${data.analytics_json});
-                const q = sel => element.querySelector(sel);
-                const fmt = s => {
-                    s = Math.max(0, Math.floor(Number(s) || 0));
-                    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
-                    if (h > 0) return `${h}h ${m}m`;
-                    if (m > 0) return `${m}m ${sec}s`;
-                    return `${sec}s`;
-                };
-                const sub = q('[data-an-sub]');
-                if (sub) sub.textContent = `${stats.session_count || 0} sessions · Peak hour: ${stats.peak_hour_label || '-'}`;
-
-                const kpiHost = q('[data-an-kpis]');
-                [
-                    ['Total Time', fmt(stats.total_seconds)],
-                    ['Sessions', String(stats.session_count || 0)],
-                    ['Longest', fmt(stats.longest_seconds)],
-                    ['Average', fmt(stats.average_seconds)]
-                ].forEach(([lbl, val]) => {
-                    const box = document.createElement('div');
-                    box.className = 'vc-an-kpi';
-                    const l = document.createElement('div'); l.className = 'vc-an-kpi-lbl'; l.textContent = lbl;
-                    const v = document.createElement('div'); v.className = 'vc-an-kpi-val'; v.textContent = val;
-                    box.append(l, v);
-                    kpiHost.appendChild(box);
-                });
-
-                const renderBars = (host, items, accent) => {
-                    if (!host) return;
-                    if (!items || !items.length) {
-                        const empty = document.createElement('div');
-                        empty.className = 'vc-an-empty';
-                        empty.textContent = 'No data yet.';
-                        host.appendChild(empty);
-                        return;
-                    }
-                    const maxVal = Math.max(1, ...items.map(i => Number(i.seconds) || 0));
-                    items.forEach(item => {
-                        const row = document.createElement('div');
-                        row.className = 'vc-an-row';
-                        const top = document.createElement('div');
-                        top.className = 'vc-an-row-top';
-                        const name = document.createElement('span');
-                        name.className = 'vc-an-row-name';
-                        name.textContent = item.label || 'Unknown';
-                        const val = document.createElement('span');
-                        val.className = 'vc-an-row-val';
-                        val.textContent = fmt(item.seconds);
-                        top.append(name, val);
-                        const bg = document.createElement('div');
-                        bg.className = 'vc-an-bar-bg';
-                        const fill = document.createElement('div');
-                        fill.className = 'vc-an-bar-fill';
-                        if (accent) fill.style.background = accent;
-                        fill.style.width = `${Math.max(4, Math.round(((Number(item.seconds) || 0) / maxVal) * 100))}%`;
-                        bg.appendChild(fill);
-                        row.append(top, bg);
-                        host.appendChild(row);
-                    });
-                };
-
-                renderBars(q('[data-an-servers]'), stats.top_servers, '#3b82f6');
-                renderBars(q('[data-an-channels]'), stats.top_channels, '#10b981');
-                renderBars(q('[data-an-friends]'), stats.top_friends, '#a855f7');
-
-                const hoursHost = q('[data-an-hours]');
-                const hours = Array.isArray(stats.hours) ? stats.hours : new Array(24).fill(0);
-                const maxH = Math.max(1, ...hours);
-                hours.forEach((sec, hr) => {
-                    const bar = document.createElement('div');
-                    bar.className = 'vc-an-hbar';
-                    const pct = Math.round((sec / maxH) * 100);
-                    bar.style.height = `${Math.max(5, pct)}%`;
-                    bar.title = `${String(hr).padStart(2, '0')}:00 · ${fmt(sec)}`;
-                    hoursHost.appendChild(bar);
-                });
-            } catch (e) { console.error('AnalyticsModal populate error:', e); }
-            element.style.opacity = '0';
-            element.style.transition = 'opacity .16s ease-out';
-            requestAnimationFrame(() => element.style.opacity = '1');
-            """
-
-        def remove_js(self):
-            return "element.style.opacity = '0';"
+            nk_log(f"NightyKit: {key}.{name} failed: {e}")
+            return None
+
+    nk_route.__name__ = "_nk_cb"
+    nk_route.__qualname__ = "_nk_cb"
+
+    def nk_boot():
+        try:
+            callback_store.register(nk_route)
+        except Exception:
+            pass
+        NK_SENT[0] = nk_js(NK_JS + ";window.NK&&NK.load(%s)" % nk_json.dumps(UI._nk["views"]))
+
+    def nk_push(key, soft=False):
+        if not NK_SENT[0]:
+            nk_boot()
+            return
+        nk_js("window.NK&&NK.put(%s,%s,%s)" % (nk_json.dumps(key), nk_json.dumps(UI._nk["views"][key]), "true" if soft else "false"))
+
+    def nk_view(parent, key, html="", css="", js="", mode="shadow", on=None, bare=False, fill=False, height=None, **extra):
+        key = str(key)
+        spec = {"mode": mode, "html": html, "css": css, "js": js, "bare": bool(bare), "fill": bool(fill), "height": height}
+        spec.update(extra)
+        UI._nk["views"][key] = spec
+        UI._nk["on"][key] = dict(on or {})
+        el = parent.create_ui_element(UI.Text, content="⁣nk:" + key)
+        nk_push(key)
+        return el
+
+    def nk_set(key, soft=False, on=None, **changes):
+        key = str(key)
+        if key not in UI._nk["views"]:
+            return
+        UI._nk["views"][key].update(changes)
+        if on is not None:
+            UI._nk["on"][key] = dict(on)
+        nk_push(key, soft)
+
+    def nk_send(key, data):
+        nk_js("window.NK&&NK.send(%s,%s)" % (nk_json.dumps(str(key)), nk_json.dumps(data)))
+
+    def nk_broadcast(keys, data):
+        nk_js("window.NK&&NK.broadcast(%s,%s)" % (nk_json.dumps([str(k) for k in keys]), nk_json.dumps(data)))
+
+    def nk_popup(key, html, css="", js="", on=None, outside=True, dim=True):
+        key = str(key)
+        UI._nk["on"][key] = dict(on or {})
+        if not NK_SENT[0]:
+            nk_boot()
+        nk_js("window.NK&&NK.popup(%s,%s)" % (nk_json.dumps(key), nk_json.dumps({"html": html, "css": css, "js": js, "outside": bool(outside), "dim": bool(dim)})))
+
+    def nk_close(key):
+        key_s = str(key)
+        UI._nk["on"].pop(key_s, None)
+        nk_js("window.NK&&NK.close(%s)" % nk_json.dumps(key_s))
+
+    def nk_listen():
+        if not getattr(socketio, "_is_multi_listener_patched", False):
+            plain_on = socketio.on
+            socketio._event_registry = {}
+            socketio._is_multi_listener_patched = True
+
+            def nk_patched_on(message, namespace=None):
+                def deco(func):
+                    k = (message, namespace)
+                    if k not in socketio._event_registry:
+                        socketio._event_registry[k] = []
+
+                        def nk_dispatch(*args, **kwargs):
+                            for h in list(socketio._event_registry[k]):
+                                try:
+                                    ps = nk_inspect.signature(h).parameters.values()
+                                    va = any(p.kind == p.VAR_POSITIONAL for p in ps)
+                                    vk = any(p.kind == p.VAR_KEYWORD for p in ps)
+                                    n = sum(1 for p in ps if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD))
+                                    names = {p.name for p in ps}
+                                    h(*(args if va else args[:n]), **(kwargs if vk else {a: b for a, b in kwargs.items() if a in names}))
+                                except Exception as e:
+                                    try:
+                                        err_s = sanitize_log_text(e)
+                                    except Exception:
+                                        err_s = type(e).__name__
+                                    print(f"SIO Registry: Error running listener for '{message}': {err_s}", type_="ERROR")
+                        if namespace:
+                            plain_on(message, namespace=namespace)(nk_dispatch)
+                        else:
+                            plain_on(message)(nk_dispatch)
+                    if getattr(func, "_is_cui_con", False):
+                        socketio._event_registry[k] = [h for h in socketio._event_registry[k] if not getattr(h, "_is_cui_con", False)]
+                    if func not in socketio._event_registry[k]:
+                        socketio._event_registry[k].append(func)
+                    return func
+                return deco
+            socketio.on = nk_patched_on
+
+        def nk_con(*_):
+            try:
+                sid = request.sid
+            except Exception:
+                sid = None
+            if sid is None or sid != UI._nk["sid"][0]:
+                UI._nk["sid"][0] = sid
+                nk_boot()
+        nk_con._nk_con = True
+        reg = getattr(socketio, "_event_registry", None)
+        if isinstance(reg, dict):
+            for k in list(reg):
+                if k[0] == "connect":
+                    reg[k] = [h for h in reg[k] if not getattr(h, "_nk_con", False) and not getattr(h, "_vc_manager_socket_handler", False)]
+        socketio.on("connect")(nk_con)
+
+    try:
+        nk_listen()
+    except Exception as e:
+        nk_log(f"NightyKit: reconnect hook failed: {e}")
+    nk_boot()
 
     # ==================== DATA PERSISTENCE ====================
 
@@ -2945,6 +587,7 @@ def vc_manager_farm_script():
                 "camera_on": False,
                 "auto_reconnect": False,
                 "alt_auto_reconnect": True,
+                "mirror_controls_to_alts": True,
                 "lock_channel": False,
                 "activity_alerts": False,
                 "auto_follow": False,
@@ -3016,11 +659,11 @@ def vc_manager_farm_script():
             print(f"[VC Manager] Could not back up broken file {path.name}: {backup_error}", type_="ERROR")
             return None
 
-    def load_data(force=False):
+    def load_data(force=False, readonly=False):
         nonlocal _data_cache
         with file_lock:
             if not force and isinstance(_data_cache, dict):
-                return copy.deepcopy(_data_cache)
+                return _data_cache if readonly else copy.deepcopy(_data_cache)
             try:
                 if VC_DATA_PATH.exists():
                     with open(VC_DATA_PATH, 'r', encoding='utf-8') as f:
@@ -3041,17 +684,25 @@ def vc_manager_farm_script():
                             }
                         presets = data.get("presets", {})
                         if isinstance(presets, dict):
-                            base["presets"] = {
-                                str(name).strip(): dict(entry)
-                                for name, entry in presets.items()
-                                if str(name).strip() and isinstance(entry, dict)
-                            }
+                            clean_presets = {}
+                            for name, entry in presets.items():
+                                pname = str(name).strip()[:64]
+                                if (
+                                    pname
+                                    and isinstance(entry, dict)
+                                    and str(entry.get("guild_id") or "").isdigit()
+                                    and str(entry.get("channel_id") or "").isdigit()
+                                ):
+                                    clean_presets[pname] = dict(entry)
+                                    if len(clean_presets) >= 100:
+                                        break
+                            base["presets"] = clean_presets
                         watchlist = data.get("watchlist", [])
                         if isinstance(watchlist, list):
                             base["watchlist"] = sorted({
                                 str(uid).strip() for uid in watchlist
-                                if str(uid).strip().isdigit()
-                            })
+                                if str(uid).strip().isdigit() and 17 <= len(str(uid).strip()) <= 20
+                            })[:100]
                         saved_channel = data.get("reconnect_channel")
                         if isinstance(saved_channel, dict) and str(saved_channel.get("guild_id", "")).isdigit() and str(saved_channel.get("channel_id", "")).isdigit():
                             base["reconnect_channel"] = {
@@ -3071,7 +722,7 @@ def vc_manager_farm_script():
                 _data_cache = base
                 return copy.deepcopy(base)
             except Exception as e:
-                print(f"[VC Manager] Error loading data: {e}", type_="ERROR")
+                print(f"[VC Manager] Error loading data: {sanitize_log_text(e)}", type_="ERROR")
                 backup_broken_file(VC_DATA_PATH)
                 return fresh_data()
 
@@ -3127,7 +778,7 @@ def vc_manager_farm_script():
                     ) from overwrite_error
         except Exception as error:
             print(
-                f"[VC Manager] Error saving {label}: {error}. "
+                f"[VC Manager] Error saving {label}: {sanitize_log_text(error)}. "
                 "Close any editor or sync tool using the JSON file, then try again.",
                 type_="ERROR"
             )
@@ -3147,24 +798,104 @@ def vc_manager_farm_script():
                 _data_cache = copy.deepcopy(data)
             return ok
 
-    def load_tokens(force=False):
+    def update_data(mutator):
+        """Atomically load, mutate, and persist VC data under file_lock."""
+        with file_lock:
+            data = load_data()
+            result = mutator(data)
+            if result is False:
+                return False
+            return save_data(data)
+
+    def _dpapi_protect(secret):
+        raw = str(secret or "")
+        if not raw or os.name != "nt" or raw.startswith("dpapi:"):
+            return raw
+        try:
+            import ctypes
+            import ctypes.wintypes as wintypes
+
+            class DATA_BLOB(ctypes.Structure):
+                _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+            crypt32 = ctypes.windll.crypt32
+            kernel32 = ctypes.windll.kernel32
+            crypt32.CryptProtectData.argtypes = [
+                ctypes.POINTER(DATA_BLOB), wintypes.LPCWSTR, ctypes.POINTER(DATA_BLOB),
+                ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(DATA_BLOB),
+            ]
+            crypt32.CryptProtectData.restype = wintypes.BOOL
+            kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+
+            plain = raw.encode("utf-8")
+            buf = ctypes.create_string_buffer(plain, len(plain))
+            in_blob = DATA_BLOB(len(plain), buf)
+            out_blob = DATA_BLOB()
+            # CRYPTPROTECT_UI_FORBIDDEN = 0x1
+            if not crypt32.CryptProtectData(ctypes.byref(in_blob), "NightyVCManager", None, None, None, 0x1, ctypes.byref(out_blob)):
+                return raw
+            try:
+                cipher = ctypes.string_at(out_blob.pbData, out_blob.cbData)
+                return "dpapi:" + base64.b64encode(cipher).decode("ascii")
+            finally:
+                kernel32.LocalFree(out_blob.pbData)
+        except Exception:
+            return raw
+
+    def _dpapi_unprotect(stored):
+        raw = str(stored or "")
+        if not raw.startswith("dpapi:") or os.name != "nt":
+            return raw
+        try:
+            import ctypes
+            import ctypes.wintypes as wintypes
+
+            class DATA_BLOB(ctypes.Structure):
+                _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+            crypt32 = ctypes.windll.crypt32
+            kernel32 = ctypes.windll.kernel32
+            crypt32.CryptUnprotectData.argtypes = [
+                ctypes.POINTER(DATA_BLOB), ctypes.POINTER(wintypes.LPWSTR), ctypes.POINTER(DATA_BLOB),
+                ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(DATA_BLOB),
+            ]
+            crypt32.CryptUnprotectData.restype = wintypes.BOOL
+            kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+
+            cipher = base64.b64decode(raw[6:].encode("ascii"))
+            buf = ctypes.create_string_buffer(cipher, len(cipher))
+            in_blob = DATA_BLOB(len(cipher), buf)
+            out_blob = DATA_BLOB()
+            if not crypt32.CryptUnprotectData(ctypes.byref(in_blob), None, None, None, None, 0x1, ctypes.byref(out_blob)):
+                return ""
+            try:
+                return ctypes.string_at(out_blob.pbData, out_blob.cbData).decode("utf-8")
+            finally:
+                kernel32.LocalFree(out_blob.pbData)
+        except Exception:
+            return ""
+
+    def load_tokens(force=False, readonly=False):
         nonlocal _tokens_cache
         with file_lock:
             if not force and isinstance(_tokens_cache, dict) and not _tokens_cache.get("_load_error"):
-                return copy.deepcopy(_tokens_cache)
+                return _tokens_cache if readonly else copy.deepcopy(_tokens_cache)
             try:
                 if TOKENS_DATA_PATH.exists():
                     with open(TOKENS_DATA_PATH, 'r', encoding='utf-8') as f:
                         data = json.load(f)
                         if not isinstance(data, dict) or not isinstance(data.get("tokens", []), list):
                             raise ValueError("Token data must contain a tokens list")
+                        for item in data.get("tokens", []):
+                            if isinstance(item, dict) and isinstance(item.get("token"), str) and item["token"].startswith("dpapi:"):
+                                item["token"] = _dpapi_unprotect(item["token"])
                         _tokens_cache = data
                         return copy.deepcopy(data)
                 data = {"tokens": []}
                 _tokens_cache = data
                 return copy.deepcopy(data)
             except Exception as e:
-                print(f"[VC Manager] Error loading tokens: {e}", type_="ERROR")
+                print(f"[VC Manager] Error loading tokens: {sanitize_log_text(e)}", type_="ERROR")
                 backup_path = backup_broken_file(TOKENS_DATA_PATH)
                 backup_note = f" A backup was saved as {backup_path.name}." if backup_path else ""
                 return {
@@ -3178,7 +909,12 @@ def vc_manager_farm_script():
     def save_tokens(data):
         nonlocal _tokens_cache
         with file_lock:
-            ok = write_json_file(TOKENS_DATA_PATH, data, "tokens")
+            disk_data = copy.deepcopy(data)
+            if os.name == "nt":
+                for item in disk_data.get("tokens", []):
+                    if isinstance(item, dict) and isinstance(item.get("token"), str) and item["token"]:
+                        item["token"] = _dpapi_protect(item["token"])
+            ok = write_json_file(TOKENS_DATA_PATH, disk_data, "tokens")
             if ok:
                 _tokens_cache = copy.deepcopy(data)
             return ok
@@ -3240,6 +976,7 @@ def vc_manager_farm_script():
     is_camera_on = False
     is_auto_reconnect = False
     is_alt_auto_reconnect = True
+    is_mirror_controls = True
     is_lock_channel = False
     is_activity_alerts = False
     is_auto_follow = False
@@ -3277,15 +1014,157 @@ def vc_manager_farm_script():
             value = value.get("id") or value.get("title")
         return str(value).strip() if value is not None else ""
 
+    def safe_discord_asset_url(url, allow_svg_data=False):
+        value = str(url or "").strip()
+        if not value or value.lower() in ("none", "null"):
+            return ""
+        if allow_svg_data and value.startswith("data:image/svg+xml;charset=UTF-8,"):
+            return value
+        if any(ch in value for ch in ("\\", "\r", "\n", "\t", " ")):
+            return ""
+        if not value.startswith("https://"):
+            return ""
+        try:
+            parsed = urlparse(value)
+        except Exception:
+            return ""
+        if parsed.scheme.lower() != "https" or parsed.username or parsed.password:
+            return ""
+        host = (parsed.hostname or "").lower()
+        if (
+            host in ("discord.com", "discordapp.com", "cdn.discordapp.com", "media.discordapp.net")
+            or host.endswith(".discord.com")
+            or host.endswith(".discordapp.com")
+            or host.endswith(".discordapp.net")
+        ):
+            return value
+        return ""
+
+    def _clear_clipboard_if_matches(expected_text):
+        if os.name != "nt" or not expected_text:
+            return
+        try:
+            import ctypes
+            user32 = ctypes.windll.user32
+            kernel32 = ctypes.windll.kernel32
+            user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+            user32.OpenClipboard.restype = ctypes.c_int
+            user32.GetClipboardData.argtypes = [ctypes.c_uint]
+            user32.GetClipboardData.restype = ctypes.c_void_p
+            user32.EmptyClipboard.restype = ctypes.c_int
+            user32.CloseClipboard.restype = ctypes.c_int
+            kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+            kernel32.GlobalLock.restype = ctypes.c_void_p
+            kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+            if not user32.OpenClipboard(None):
+                return
+            try:
+                hdata = user32.GetClipboardData(13)
+                if not hdata:
+                    return
+                ptr = kernel32.GlobalLock(hdata)
+                if not ptr:
+                    return
+                try:
+                    current = ctypes.wstring_at(ptr)
+                finally:
+                    kernel32.GlobalUnlock(hdata)
+                if current == expected_text:
+                    user32.EmptyClipboard()
+            finally:
+                user32.CloseClipboard()
+        except Exception:
+            pass
+
+    def copy_text_to_system_clipboard(text, auto_clear_seconds=0):
+        """Copy text directly on the OS clipboard without sending secrets to WebView JS."""
+        value = str(text or "")
+        if not value:
+            return False
+        if os.name == "nt":
+            try:
+                import ctypes
+                user32 = ctypes.windll.user32
+                kernel32 = ctypes.windll.kernel32
+                user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+                user32.OpenClipboard.restype = ctypes.c_int
+                user32.EmptyClipboard.restype = ctypes.c_int
+                user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+                user32.SetClipboardData.restype = ctypes.c_void_p
+                user32.RegisterClipboardFormatW.argtypes = [ctypes.c_wchar_p]
+                user32.RegisterClipboardFormatW.restype = ctypes.c_uint
+                user32.CloseClipboard.restype = ctypes.c_int
+                kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+                kernel32.GlobalAlloc.restype = ctypes.c_void_p
+                kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+                kernel32.GlobalLock.restype = ctypes.c_void_p
+                kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+                kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+                data = (value + "\0").encode("utf-16-le")
+                hmem = kernel32.GlobalAlloc(0x0002, len(data))
+                if not hmem:
+                    return False
+                ptr = kernel32.GlobalLock(hmem)
+                if not ptr:
+                    kernel32.GlobalFree(hmem)
+                    return False
+                ctypes.memmove(ptr, data, len(data))
+                kernel32.GlobalUnlock(hmem)
+                if not user32.OpenClipboard(None):
+                    kernel32.GlobalFree(hmem)
+                    return False
+                try:
+                    user32.EmptyClipboard()
+                    if not user32.SetClipboardData(13, hmem):
+                        kernel32.GlobalFree(hmem)
+                        return False
+                    # Exclude secret from Windows Clipboard History (Win+V) and Cloud Sync.
+                    for fmt_name in ("ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory"):
+                        fmt_id = user32.RegisterClipboardFormatW(fmt_name)
+                        if fmt_id:
+                            fmem = kernel32.GlobalAlloc(0x0002, 4)
+                            if fmem:
+                                fptr = kernel32.GlobalLock(fmem)
+                                if fptr:
+                                    ctypes.memmove(fptr, b"\x00\x00\x00\x00", 4)
+                                    kernel32.GlobalUnlock(fmem)
+                                    if not user32.SetClipboardData(fmt_id, fmem):
+                                        kernel32.GlobalFree(fmem)
+                                else:
+                                    kernel32.GlobalFree(fmem)
+                finally:
+                    user32.CloseClipboard()
+                if auto_clear_seconds and auto_clear_seconds > 0:
+                    async def _delayed_clear(secret_val=value, delay=float(auto_clear_seconds)):
+                        await asyncio.sleep(delay)
+                        _clear_clipboard_if_matches(secret_val)
+                    try:
+                        safe_create_task(_delayed_clear())
+                    except Exception:
+                        pass
+                return True
+            except Exception:
+                return False
+        try:
+            import tkinter as tk
+            root = tk.Tk()
+            root.withdraw()
+            root.clipboard_clear()
+            root.clipboard_append(value)
+            root.update()
+            root.destroy()
+            return True
+        except Exception:
+            return False
+
     def get_guild_icon_url(guild):
         """Return a custom guild icon or a Discord-style monogram fallback."""
         for attribute in ("icon", "display_icon", "icon_url"):
             asset = getattr(guild, attribute, None)
             asset_url = getattr(asset, "url", asset)
-            if asset_url:
-                value = str(asset_url).strip()
-                if value and value.lower() not in ("none", "null"):
-                    return value
+            safe = safe_discord_asset_url(asset_url)
+            if safe:
+                return safe
 
         guild_name = str(getattr(guild, "name", "Server") or "Server").strip()
         words = [word for word in guild_name.split() if word]
@@ -3361,13 +1240,13 @@ def vc_manager_farm_script():
                 if running_loop is bot_loop:
                     task = bot_loop.create_task(coro)
                 else:
-    # Nighty may invoke CUI callbacks from worker threads. Queue their work on
-    # the bot loop because worker threads may not have an event loop.
+                # Nighty may invoke UI callbacks from worker threads. Queue their work on
+                # the bot loop because worker threads may not have an event loop.
                     task = asyncio.run_coroutine_threadsafe(coro, bot_loop)
             elif running_loop and running_loop.is_running():
                 task = running_loop.create_task(coro)
         except Exception as e:
-            print(f"[VC Manager] Could not schedule task: {e}", type_="ERROR")
+            print(f"[VC Manager] Could not schedule task: {sanitize_log_text(e)}", type_="ERROR")
 
         if task is None:
             if inspect.iscoroutine(coro):
@@ -3430,13 +1309,104 @@ def vc_manager_farm_script():
                 await asyncio.sleep(delay)
             gateway_last_start = time.monotonic()
 
-    async def verify_discord_token(token_value):
+    CLIENT_PROFILES = {
+        "desktop": {
+            "user_agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) discord/1.0.9175 Chrome/128.0.6613.186 Electron/32.2.7 Safari/537.36"
+            ),
+            "properties": {
+                "os": "Windows",
+                "browser": "Discord Client",
+                "release_channel": "stable",
+                "client_version": "1.0.9175",
+                "os_version": "10.0.22631",
+                "os_arch": "x64",
+                "app_arch": "x64",
+                "system_locale": "en-US",
+                "browser_user_agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                    "(KHTML, like Gecko) discord/1.0.9175 Chrome/128.0.6613.186 Electron/32.2.7 Safari/537.36"
+                ),
+                "browser_version": "32.2.7",
+                "client_build_number": 356945,
+                "native_build_number": 56903,
+                "client_event_source": None,
+            },
+        },
+        "web": {
+            "user_agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            ),
+            "properties": {
+                "os": "Windows",
+                "browser": "Chrome",
+                "device": "",
+                "system_locale": "en-US",
+                "browser_user_agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                ),
+                "browser_version": "131.0.0.0",
+                "os_version": "10",
+                "referrer": "",
+                "referring_domain": "",
+                "referrer_current": "",
+                "referring_domain_current": "",
+                "release_channel": "stable",
+                "client_build_number": 356945,
+                "client_event_source": None,
+            },
+        },
+        "mobile": {
+            "user_agent": "Discord-Android/262205;RNA",
+            "properties": {
+                "os": "Android",
+                "browser": "Discord Android",
+                "device": "Pixel 8 Pro",
+                "system_locale": "en-US",
+                "client_version": "262.5 - rn",
+                "release_channel": "googleRelease",
+                "device_vendor_id": str(uuid.uuid4()),
+                "os_version": "14",
+                "os_sdk_version": "34",
+                "client_build_number": 262205,
+                "client_event_source": None,
+            },
+        },
+    }
+
+    def get_client_profile(platform="desktop"):
+        key = str(platform or "desktop").strip().lower()
+        return CLIENT_PROFILES.get(key, CLIENT_PROFILES["desktop"])
+
+    def build_discord_rest_headers(token_value, platform="desktop", json_body=False, device_vendor_id=None):
+        plat_key = str(platform or "desktop").strip().lower()
+        profile = get_client_profile(plat_key)
+        props = dict(profile["properties"])
+        if plat_key == "mobile" and device_vendor_id:
+            props["device_vendor_id"] = str(device_vendor_id)
+        super_props = base64.b64encode(
+            json.dumps(props, separators=(",", ":")).encode("utf-8")
+        ).decode("ascii")
+        headers = {
+            "Authorization": token_value,
+            "User-Agent": profile["user_agent"],
+            "X-Super-Properties": super_props,
+            "X-Discord-Locale": "en-US",
+        }
+        if json_body:
+            headers["Content-Type"] = "application/json"
+        return headers
+
+    async def verify_discord_token(token_value, platform="desktop", device_vendor_id=None):
         """Verify a Discord token via REST before saving or opening a gateway."""
-        headers = {"Authorization": token_value}
+        headers = build_discord_rest_headers(token_value, platform=platform, device_vendor_id=device_vendor_id)
         timeout = aiohttp.ClientTimeout(total=12)
         try:
             async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.get("https://discord.com/api/v10/users/@me", headers=headers) as response:
+                async with session.get("https://discord.com/api/v10/users/@me", headers=headers, allow_redirects=False) as response:
                     try:
                         payload = await response.json(content_type=None)
                     except Exception:
@@ -3461,15 +1431,38 @@ def vc_manager_farm_script():
             return False, None, "Could not reach Discord to verify this token. Check your connection, VPN, or firewall."
 
     class GatewayVoiceClient:
-        def __init__(self, token, name="Token", record_id=None):
+        def __init__(
+            self,
+            token,
+            name="Token",
+            record_id=None,
+            platform="desktop",
+            presence_status="online",
+            auto_reconnect_override=None,
+            lock_channel=False,
+            device_vendor_id=None,
+        ):
             self.token = token.strip()
             self.name = name
             self.record_id = str(record_id or "")
+            self.platform = str(platform or "desktop").strip().lower()
+            if self.platform not in ("desktop", "web", "mobile"):
+                self.platform = "desktop"
+            self.presence_status = str(presence_status or "online").strip().lower()
+            if self.presence_status not in ("online", "idle", "dnd", "invisible"):
+                self.presence_status = "online"
+            self.auto_reconnect_override = (
+                bool(auto_reconnect_override) if auto_reconnect_override is not None else None
+            )
+            self.lock_channel = bool(lock_channel)
+            self.device_vendor_id = str(device_vendor_id or uuid.uuid4())
+            self._last_anti_move_at = 0.0
             self.ws = None
             self.http_session = None
             self.session_id = None
             self.resume_gateway_url = None
             self.user_id = None
+            self.username = ""
             self.avatar_url = ""
             self.sequence = None
             self.current_guild_id = None
@@ -3517,13 +1510,94 @@ def vc_manager_farm_script():
             self.status = "Starting"
             self.last_error = ""
 
+        def _effective_auto_reconnect(self):
+            if self.auto_reconnect_override is not None:
+                return bool(self.auto_reconnect_override)
+            return bool(is_alt_auto_reconnect)
+
         def _can_auto_reconnect(self):
             return (
-                bool(is_alt_auto_reconnect)
+                self._effective_auto_reconnect()
                 and not self._closing
                 and not self._terminal_failure
                 and not runtime_state.get("closed", False)
             )
+
+        def _effective_lock_channel(self):
+            return bool(self.lock_channel or is_lock_channel)
+
+        async def set_presence(self, status_value):
+            status_clean = str(status_value or "online").strip().lower()
+            if status_clean not in ("online", "idle", "dnd", "invisible"):
+                return False
+            self.presence_status = status_clean
+            update_saved_token(self.record_id, presence_status=status_clean)
+            if self.ws and not self.ws.closed:
+                try:
+                    await self.ws.send_json({
+                        "op": 3,
+                        "d": {
+                            "since": int(time.time() * 1000) if status_clean == "idle" else 0,
+                            "activities": [],
+                            "status": status_clean,
+                            "afk": status_clean == "idle",
+                        },
+                    })
+                except Exception as err:
+                    print(f"[VC Manager] Presence update failed for {self.name}: {sanitize_log_text(err)}", type_="ERROR")
+                    return False
+            self._refresh_row()
+            return True
+
+        async def set_platform(self, platform_value):
+            plat = str(platform_value or "desktop").strip().lower()
+            if plat not in ("desktop", "web", "mobile"):
+                return False
+            if plat == self.platform:
+                return True
+            self.platform = plat
+            update_saved_token(self.record_id, platform=plat)
+            return await self.force_reconnect()
+
+        def _ingest_guild_payload(self, guild_obj):
+            if not isinstance(guild_obj, dict) or not guild_obj.get("id") or guild_obj.get("unavailable"):
+                return
+            gid = str(guild_obj["id"])
+            props = guild_obj.get("properties") if isinstance(guild_obj.get("properties"), dict) else guild_obj
+            gname = str(props.get("name") or guild_obj.get("name") or "Unnamed server")
+            gicon = str(props.get("icon") or guild_obj.get("icon") or "")
+            existing = {g["id"]: g for g in self.guild_cache if isinstance(g, dict) and g.get("id")}
+            existing[gid] = {"id": gid, "name": gname, "icon": gicon}
+            self.guild_cache = sorted(existing.values(), key=lambda item: item["name"].casefold())
+
+            raw_channels = guild_obj.get("channels")
+            if isinstance(raw_channels, list):
+                vcs = []
+                for ch in raw_channels:
+                    if not isinstance(ch, dict) or int(ch.get("type", -1)) not in (2, 13):
+                        continue
+                    vcs.append({
+                        "id": str(ch.get("id")),
+                        "name": str(ch.get("name") or "Voice channel"),
+                        "position": int(ch.get("position", 0) or 0),
+                        "user_limit": int(ch.get("user_limit", 0) or 0),
+                    })
+                vcs.sort(key=lambda item: (item["position"], item["name"].casefold()))
+                self.channel_cache[gid] = vcs
+
+            if self.user_id and isinstance(guild_obj.get("voice_states"), list):
+                for vs in guild_obj["voice_states"]:
+                    if isinstance(vs, dict) and str(vs.get("user_id") or "") == self.user_id:
+                        cid = vs.get("channel_id")
+                        if cid:
+                            self.is_in_vc = True
+                            self.current_guild_id = gid
+                            self.current_channel_id = str(cid)
+                            self.is_muted = bool(vs.get("self_mute", False))
+                            self.is_deafened = bool(vs.get("self_deaf", False))
+                            self.is_streaming = bool(vs.get("self_stream", False))
+                            self.is_camera_on = bool(vs.get("self_video", False))
+                            self._begin_voice_session(gid, str(cid))
 
         async def force_reconnect(self):
             """Force a fresh gateway connection, preserving any active voice target."""
@@ -3605,7 +1679,7 @@ def vc_manager_farm_script():
             self.status = str(status or "Idle")
             self.last_error = str(error or "")
             if self.last_error and self.last_error != self._last_logged_error:
-                print(f"[VC Manager] {self.name}: {self.last_error}", type_="ERROR")
+                print(f"[VC Manager] {self.name}: {sanitize_log_text(self.last_error)}", type_="ERROR")
                 self._last_logged_error = self.last_error
             elif not self.last_error and self.status in ("Ready", "Connected"):
                 self._last_logged_error = ""
@@ -3729,11 +1803,11 @@ def vc_manager_farm_script():
             if self.http_session is None or self.http_session.closed:
                 self.http_session = self._new_http_session()
             url = f"https://discord.com/api/v10{path}"
-            headers = {"Authorization": self.token}
+            headers = build_discord_rest_headers(self.token, platform=self.platform, device_vendor_id=self.device_vendor_id)
             timeout = aiohttp.ClientTimeout(total=15)
             for attempt in range(max(1, attempts)):
                 try:
-                    async with self.http_session.get(url, headers=headers, timeout=timeout) as response:
+                    async with self.http_session.get(url, headers=headers, timeout=timeout, allow_redirects=False) as response:
                         try:
                             payload = await response.json(content_type=None)
                         except Exception:
@@ -3787,8 +1861,8 @@ def vc_manager_farm_script():
             return list(guilds)
 
         async def fetch_voice_channels(self, guild_id, force=False):
-            guild_id = str(guild_id or "")
-            if not guild_id:
+            guild_id = str(guild_id or "").strip()
+            if not guild_id.isdigit():
                 return []
             if guild_id in self.channel_cache and not force:
                 return list(self.channel_cache[guild_id])
@@ -3862,7 +1936,7 @@ def vc_manager_farm_script():
                 except asyncio.CancelledError:
                     raise
                 except Exception as error:
-                    print(f"[VC Manager] Could not restore screen share for {self.name}: {error}", type_="ERROR")
+                    print(f"[VC Manager] Could not restore screen share for {self.name}: {sanitize_log_text(error)}", type_="ERROR")
 
             self._stream_start_task = safe_create_task(start_after_join())
             self._stream_start_target = target
@@ -3870,15 +1944,19 @@ def vc_manager_farm_script():
 
         async def _channel_access_error(self, channel_id):
             """Return a plain-language channel access error, or an empty string."""
+            cid_str = str(channel_id or "").strip()
+            for ch_list in self.channel_cache.values():
+                if any(str(ch.get("id") or "") == cid_str for ch in ch_list):
+                    return ""
             try:
                 if self.http_session is None or self.http_session.closed:
                     self.http_session = self._new_http_session()
                 url = f"https://discord.com/api/v10/channels/{int(channel_id)}"
-                headers = {"Authorization": self.token}
+                headers = build_discord_rest_headers(self.token, platform=self.platform, device_vendor_id=self.device_vendor_id)
                 timeout = aiohttp.ClientTimeout(total=10)
 
                 for attempt in range(2):
-                    async with self.http_session.get(url, headers=headers, timeout=timeout) as response:
+                    async with self.http_session.get(url, headers=headers, timeout=timeout, allow_redirects=False) as response:
                         if response.status == 200:
                             return ""
                         try:
@@ -3921,19 +1999,63 @@ def vc_manager_farm_script():
                     },
                 })
                 return
+            profile = get_client_profile(self.platform)
+            ident_props = dict(profile["properties"])
+            if self.platform == "mobile" and self.device_vendor_id:
+                ident_props["device_vendor_id"] = self.device_vendor_id
             await gateway_ws.send_json({
                 "op": 2,
                 "d": {
                     "token": self.token,
                     "capabilities": 16381,
-                    "properties": {
-                        "os": "Windows",
-                        "browser": "Discord Client",
-                        "device": "desktop",
+                    "properties": ident_props,
+                    "presence": {
+                        "status": self.presence_status,
+                        "since": int(time.time() * 1000) if self.presence_status == "idle" else 0,
+                        "activities": [],
+                        "afk": self.presence_status == "idle",
                     },
-                    "presence": {"status": "online", "since": 0, "activities": [], "afk": False},
+                    "compress": False,
                 },
             })
+
+        def _sync_voice_from_primary_cache(self, guild_id=None, channel_id=None):
+            """Check Nighty's live guild _voice_states cache to see if this alt is already in VC."""
+            uid = str(self.user_id or "").strip()
+            gid = str(guild_id or self.desired_guild_id or self.current_guild_id or "").strip()
+            if not uid or not uid.isdigit() or not gid or not gid.isdigit():
+                return False
+            try:
+                guild = bot.get_guild(int(gid))
+                if not guild:
+                    return False
+                vmap = getattr(guild, "_voice_states", None)
+                if not isinstance(vmap, dict):
+                    return False
+                vs = vmap.get(int(uid)) or vmap.get(uid)
+                if not vs:
+                    return False
+                sc = getattr(vs, "channel", None)
+                sc_id = getattr(sc, "id", None)
+                if sc_id is None:
+                    sc_id = getattr(vs, "channel_id", None)
+                if not sc_id:
+                    return False
+                sc_id_s = str(sc_id)
+                if channel_id and sc_id_s != str(channel_id):
+                    return False
+                self.is_in_vc = True
+                self.current_guild_id = gid
+                self.current_channel_id = sc_id_s
+                self.is_muted = bool(getattr(vs, "self_mute", self.is_muted))
+                self.is_deafened = bool(getattr(vs, "self_deaf", self.is_deafened))
+                self.is_streaming = bool(getattr(vs, "self_stream", False) or getattr(vs, "streaming", False))
+                self.is_camera_on = bool(getattr(vs, "self_video", self.is_camera_on))
+                self._begin_voice_session(gid, sc_id_s)
+                self._set_status("Connected")
+                return True
+            except Exception:
+                return False
 
         async def _restore_desired_voice(self):
             if (
@@ -3945,6 +2067,10 @@ def vc_manager_farm_script():
             ):
                 return False
             if self.is_in_vc and self.current_channel_id == self.desired_channel_id:
+                return True
+            if self._sync_voice_from_primary_cache(self.desired_guild_id, self.desired_channel_id):
+                if self.desired_streaming and not self.is_streaming:
+                    self._schedule_stream_start()
                 return True
             access_error = await self._channel_access_error(self.desired_channel_id)
             if access_error:
@@ -3964,12 +2090,21 @@ def vc_manager_farm_script():
                 })
                 return True
             except Exception as error:
-                print(f"[VC Manager] Could not restore voice for {self.name}: {error}", type_="ERROR")
+                print(f"[VC Manager] Could not restore voice for {self.name}: {sanitize_log_text(error)}", type_="ERROR")
                 self._set_status("Rejoin failed", "Discord did not accept the voice restore request. VC Manager will keep retrying with a longer delay until you press Leave.")
                 return False
 
-        def _schedule_voice_restore(self, initial_delay=0):
-            if not self._can_auto_reconnect() or not self.desired_channel_id:
+        def _schedule_voice_restore(self, initial_delay=0, force=False):
+            def can_retry():
+                return (force and self._effective_lock_channel()) or self._can_auto_reconnect()
+
+            if (
+                not can_retry()
+                or self._closing
+                or self._terminal_failure
+                or runtime_state.get("closed", False)
+                or not self.desired_channel_id
+            ):
                 return None
             existing = self._restore_task
             if existing and not existing.done():
@@ -3980,23 +2115,32 @@ def vc_manager_farm_script():
                 wait_seconds = max(float(initial_delay or 0), 0.0)
                 attempts = 0
                 while (
-                    self._can_auto_reconnect()
+                    can_retry()
+                    and not self._closing
+                    and not self._terminal_failure
+                    and not runtime_state.get("closed", False)
                     and self.desired_channel_id == expected_channel
                 ):
                     if wait_seconds:
                         await asyncio.sleep(wait_seconds)
-                    if not self._can_auto_reconnect() or self.desired_channel_id != expected_channel:
+                    if not can_retry() or self._closing or self._terminal_failure or runtime_state.get("closed", False) or self.desired_channel_id != expected_channel:
                         return
-                    if self.is_in_vc and self.current_channel_id == expected_channel:
+                    if (self.is_in_vc and self.current_channel_id == expected_channel) or self._sync_voice_from_primary_cache(self.desired_guild_id, expected_channel):
+                        if self.desired_streaming and not self.is_streaming:
+                            self._schedule_stream_start()
                         return
                     if not self._gateway_transport_alive():
                         self._schedule_reconnect(0)
                         return
-                    await self._restore_desired_voice()
+                    restored = await self._restore_desired_voice()
+                    if not restored and self.status == "Cannot rejoin":
+                        return
                     for _ in range(25):
-                        if self.is_in_vc and self.current_channel_id == expected_channel:
+                        if (self.is_in_vc and self.current_channel_id == expected_channel) or self._sync_voice_from_primary_cache(self.desired_guild_id, expected_channel):
+                            if self.desired_streaming and not self.is_streaming:
+                                self._schedule_stream_start()
                             return
-                        if not self._can_auto_reconnect() or self.desired_channel_id != expected_channel:
+                        if not can_retry() or self._closing or self._terminal_failure or runtime_state.get("closed", False) or self.desired_channel_id != expected_channel:
                             return
                         await asyncio.sleep(0.2)
                     attempts += 1
@@ -4087,7 +2231,7 @@ def vc_manager_farm_script():
                         self.desired_channel_id
                         and (
                             not self.is_in_vc
-                            or self.current_channel_id != self.desired_channel_id
+                            or (self._effective_lock_channel() and self.current_channel_id != self.desired_channel_id)
                         )
                     ):
                         self._schedule_voice_restore(0)
@@ -4149,6 +2293,8 @@ def vc_manager_farm_script():
                                 heartbeat=None,
                                 autoclose=True,
                                 autoping=True,
+                                max_msg_size=0,
+                                headers={"User-Agent": get_client_profile(self.platform)["user_agent"]},
                             ),
                             timeout=20,
                         )
@@ -4252,6 +2398,7 @@ def vc_manager_farm_script():
 
         async def _gateway_loop(self, gateway_ws, gateway_generation):
             should_reconnect = True
+            close_handled = False
             gateway_heartbeat_task = None
             try:
                 async for msg in gateway_ws:
@@ -4292,6 +2439,7 @@ def vc_manager_farm_script():
                                 self.resume_gateway_url = resume_url
                             user = d.get("user") or {}
                             self.user_id = str(user.get("id")) if user.get("id") else None
+                            self.username = str(user.get("global_name") or user.get("username") or "").strip()
                             avatar_hash = str(user.get("avatar") or "")
                             if self.user_id and avatar_hash:
                                 extension = "gif" if avatar_hash.startswith("a_") else "png"
@@ -4302,6 +2450,8 @@ def vc_manager_farm_script():
                             elif self.user_id:
                                 avatar_index = (int(self.user_id) >> 22) % 6
                                 self.avatar_url = f"https://cdn.discordapp.com/embed/avatars/{avatar_index}.png"
+                            for guild_obj in d.get("guilds") or []:
+                                self._ingest_guild_payload(guild_obj)
                             try:
                                 refresh_destination_account_items(preserve_selection=True)
                             except (NameError, RuntimeError):
@@ -4309,20 +2459,93 @@ def vc_manager_farm_script():
                             self._reconnect_attempts = 0
                             self._authenticated_generation = gateway_generation
                             self._gateway_ready.set()
-                            self._set_status("Ready")
+                            if not self.is_in_vc and self.desired_guild_id and self.desired_channel_id:
+                                self._sync_voice_from_primary_cache(self.desired_guild_id, self.desired_channel_id)
+                            self._set_status("Connected" if self.is_in_vc else "Ready")
                             if self.desired_channel_id:
-                                self._schedule_voice_restore()
-                                if self.is_in_vc and self.desired_streaming:
+                                if not self.is_in_vc or self.current_channel_id != self.desired_channel_id:
+                                    # Wait briefly for READY_SUPPLEMENTAL before sending op 4
+                                    self._schedule_voice_restore(1.5)
+                                elif self.desired_streaming and not self.is_streaming:
                                     self._schedule_stream_start()
+                        elif t == "READY_SUPPLEMENTAL" and isinstance(d, dict):
+                            if self.user_id:
+                                for guild_sup in d.get("guilds") or []:
+                                    if not isinstance(guild_sup, dict):
+                                        continue
+                                    sup_gid = str(guild_sup.get("id") or "")
+                                    for vs in guild_sup.get("voice_states") or []:
+                                        if not isinstance(vs, dict) or str(vs.get("user_id") or "") != self.user_id:
+                                            continue
+                                        sup_cid = vs.get("channel_id")
+                                        if sup_cid:
+                                            eff_gid = str(vs.get("guild_id") or sup_gid or self.desired_guild_id or "")
+                                            self.is_in_vc = True
+                                            self.current_guild_id = eff_gid or None
+                                            self.current_channel_id = str(sup_cid)
+                                            self.is_muted = bool(vs.get("self_mute", self.is_muted))
+                                            self.is_deafened = bool(vs.get("self_deaf", self.is_deafened))
+                                            self.is_streaming = bool(vs.get("self_stream", False))
+                                            self.is_camera_on = bool(vs.get("self_video", self.is_camera_on))
+                                            self._begin_voice_session(eff_gid, str(sup_cid))
+                                            if self.desired_channel_id and str(sup_cid) == str(self.desired_channel_id):
+                                                if self._restore_task and not self._restore_task.done():
+                                                    self._restore_task.cancel()
+                                                self._restore_task = None
+                                                if self.desired_streaming and not self.is_streaming:
+                                                    self._schedule_stream_start()
+                                            self._set_status("Connected")
+                        elif t == "GUILD_CREATE":
+                            self._ingest_guild_payload(d)
+                        elif t == "GUILD_DELETE" and isinstance(d, dict) and d.get("id"):
+                            removed_gid = str(d["id"])
+                            if not d.get("unavailable"):
+                                self.guild_cache = [g for g in self.guild_cache if g.get("id") != removed_gid]
+                                self.channel_cache.pop(removed_gid, None)
+                        elif t in ("CHANNEL_CREATE", "CHANNEL_UPDATE") and isinstance(d, dict) and d.get("guild_id"):
+                            gid_str = str(d["guild_id"])
+                            if int(d.get("type", -1)) in (2, 13):
+                                ch_list = [c for c in self.channel_cache.get(gid_str, []) if c.get("id") != str(d.get("id"))]
+                                ch_list.append({
+                                    "id": str(d.get("id")),
+                                    "name": str(d.get("name") or "Voice channel"),
+                                    "position": int(d.get("position", 0) or 0),
+                                    "user_limit": int(d.get("user_limit", 0) or 0),
+                                })
+                                ch_list.sort(key=lambda item: (item["position"], item["name"].casefold()))
+                                self.channel_cache[gid_str] = ch_list
+                        elif t == "CHANNEL_DELETE" and isinstance(d, dict) and d.get("guild_id"):
+                            gid_str = str(d["guild_id"])
+                            if gid_str in self.channel_cache:
+                                self.channel_cache[gid_str] = [
+                                    c for c in self.channel_cache[gid_str] if c.get("id") != str(d.get("id"))
+                                ]
                         elif t == "RESUMED":
                             self._reconnect_attempts = 0
                             self._authenticated_generation = gateway_generation
                             self._gateway_ready.set()
-                            self._set_status("Connected" if self.desired_channel_id else "Ready")
-                            if self.desired_channel_id:
-                                self._schedule_voice_restore()
-                                if self.is_in_vc and self.desired_streaming:
+                            resumed_vs = getattr(self, "_resumable_voice_state", None)
+                            self._resumable_voice_state = None
+                            if (
+                                resumed_vs
+                                and self.desired_channel_id
+                                and str(resumed_vs[1]) == str(self.desired_channel_id)
+                            ):
+                                self.is_in_vc = True
+                                self.current_guild_id = resumed_vs[0]
+                                self.current_channel_id = resumed_vs[1]
+                                self.is_muted = bool(resumed_vs[2])
+                                self.is_deafened = bool(resumed_vs[3])
+                                self.is_streaming = bool(resumed_vs[4])
+                                self.is_camera_on = bool(resumed_vs[5])
+                                self._set_status("Connected")
+                                if self.desired_streaming and not self.is_streaming:
                                     self._schedule_stream_start()
+                            elif self.desired_channel_id:
+                                self._set_status("Voice reconnecting")
+                                self._schedule_voice_restore(1.0)
+                            else:
+                                self._set_status("Ready")
                         elif t == "VOICE_STATE_UPDATE":
                             if self.user_id and str(d.get("user_id")) == self.user_id:
                                 was_in_vc = self.is_in_vc
@@ -4330,10 +2553,17 @@ def vc_manager_farm_script():
                                 previous_channel_id = self.current_channel_id
                                 channel_id = d.get("channel_id")
                                 guild_id = d.get("guild_id")
-                                self.is_in_vc = channel_id is not None
-                                self.current_channel_id = str(channel_id) if channel_id else None
-                                self.current_guild_id = str(guild_id) if channel_id and guild_id else None
+                                guild_id_str = str(guild_id) if guild_id else None
                                 if not channel_id:
+                                    # Ignore stale leave events from an old guild when moving cross-guild.
+                                    if guild_id_str and (
+                                        (self.is_in_vc and self.current_guild_id and guild_id_str != str(self.current_guild_id))
+                                        or (self.desired_guild_id and guild_id_str != str(self.desired_guild_id))
+                                    ):
+                                        continue
+                                    self.is_in_vc = False
+                                    self.current_channel_id = None
+                                    self.current_guild_id = None
                                     if was_in_vc or self.voice_session_started_at:
                                         self._finish_voice_session(
                                             "Disconnected" if self.desired_channel_id else "Left"
@@ -4362,6 +2592,22 @@ def vc_manager_farm_script():
                                     else:
                                         self._set_status("Ready")
                                 else:
+                                    self.is_in_vc = True
+                                    self.current_channel_id = str(channel_id)
+                                    self.current_guild_id = guild_id_str
+                                    if (
+                                        self.desired_channel_id
+                                        and str(channel_id) != str(self.desired_channel_id)
+                                        and not self._closing
+                                    ):
+                                        if self._effective_lock_channel():
+                                            now_m = time.monotonic()
+                                            wait_s = max(0.6, 3.0 - (now_m - self._last_anti_move_at))
+                                            self._last_anti_move_at = now_m
+                                            self._schedule_voice_restore(wait_s, force=True)
+                                        else:
+                                            self.desired_guild_id = guild_id_str or self.desired_guild_id
+                                            self.desired_channel_id = str(channel_id)
                                     if (
                                         was_in_vc
                                         and previous_channel_id
@@ -4372,17 +2618,19 @@ def vc_manager_farm_script():
                                     self._unexpected_voice_losses = 0
                                     self.is_muted = bool(d.get("self_mute", self.is_muted))
                                     self.is_deafened = bool(d.get("self_deaf", self.is_deafened))
-                                    self.is_streaming = bool(d.get("self_stream", self.is_streaming))
+                                    self.is_streaming = bool(d.get("self_stream", False))
                                     self.is_camera_on = bool(d.get("self_video", self.is_camera_on))
                                     self._set_status("Connected")
-                                    if self.desired_streaming and (not was_in_vc or previous_channel_id != str(channel_id)):
+                                    if self.desired_streaming and not self.is_streaming and (not was_in_vc or previous_channel_id != str(channel_id)):
                                         self._schedule_stream_start()
                         elif op == 7:
                             # Use close code 4000 (not 1000) so Discord keeps the session resumable.
+                            close_handled = True
                             self._retry_delay = 1
                             self._set_status("Reconnecting")
                             await gateway_ws.close(code=4000, message=b"Gateway requested reconnect")
                         elif op == 9:
+                            close_handled = True
                             can_resume = bool(d)
                             if not can_resume:
                                 self._clear_gateway_session()
@@ -4390,6 +2638,7 @@ def vc_manager_farm_script():
                             self._set_status("Reconnecting")
                             await gateway_ws.close(code=4000, message=b"Invalid session")
                     elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSE):
+                        close_handled = True
                         close_code = getattr(gateway_ws, "close_code", None)
                         status, message, should_reconnect, retry_delay = self._gateway_close_details(close_code)
                         if self._normalise_close_code(close_code) in (4001, 4002, 4003, 4005, 4007, 4009):
@@ -4401,6 +2650,7 @@ def vc_manager_farm_script():
                             self._set_status(status, message)
                         break
                     elif msg.type == aiohttp.WSMsgType.ERROR:
+                        close_handled = True
                         close_code = getattr(gateway_ws, "close_code", None)
                         close_code_value = self._normalise_close_code(close_code)
                         exception = gateway_ws.exception()
@@ -4411,7 +2661,7 @@ def vc_manager_farm_script():
                             self._terminal_failure = True
                         self._retry_delay = retry_delay
                         if exception:
-                            exception_text = str(exception).strip() or "no additional details"
+                            exception_text = sanitize_log_text(exception).strip() or "no additional details"
                             code_text = close_code_value if close_code_value is not None else "unknown"
                             transport_error = (
                                 f"{type(exception).__name__}: {exception_text} "
@@ -4425,6 +2675,23 @@ def vc_manager_farm_script():
                                 self._last_transport_error = transport_error
                         self._set_status(status, message)
                         break
+                # aiohttp's `async for` stops on CLOSE/CLOSED before yielding them,
+                # so inspect gateway_ws.close_code here when the loop ends naturally.
+                if (
+                    not close_handled
+                    and self.ws is gateway_ws
+                    and self._gateway_generation == gateway_generation
+                ):
+                    close_code = getattr(gateway_ws, "close_code", None)
+                    if close_code is not None or not self._closing:
+                        status, message, should_reconnect, retry_delay = self._gateway_close_details(close_code)
+                        if self._normalise_close_code(close_code) in (4001, 4002, 4003, 4005, 4007, 4009):
+                            self._clear_gateway_session()
+                        if not should_reconnect:
+                            self._terminal_failure = True
+                        self._retry_delay = retry_delay
+                        if close_code or not self._closing:
+                            self._set_status(status, message)
             except asyncio.CancelledError:
                 should_reconnect = False
                 raise
@@ -4437,11 +2704,22 @@ def vc_manager_farm_script():
                     try:
                         await gateway_ws.close()
                     except Exception as error:
-                        print(f"[VC Manager] Could not close gateway for {self.name}: {error}", type_="ERROR")
+                        print(f"[VC Manager] Could not close gateway for {self.name}: {sanitize_log_text(error)}", type_="ERROR")
                 is_current_generation = (
                     self.ws is gateway_ws and self._gateway_generation == gateway_generation
                 )
                 if is_current_generation:
+                    if self.is_in_vc and self.session_id and should_reconnect and not self._closing:
+                        self._resumable_voice_state = (
+                            self.current_guild_id,
+                            self.current_channel_id,
+                            self.is_muted,
+                            self.is_deafened,
+                            self.is_streaming,
+                            self.is_camera_on,
+                        )
+                    else:
+                        self._resumable_voice_state = None
                     self._gateway_ready.clear()
                     self.ws = None
                     self.is_in_vc = False
@@ -4462,9 +2740,9 @@ def vc_manager_farm_script():
                     delay += random.uniform(0.0, min(4.0, delay * 0.15))
                     self._retry_delay = None
                     self._schedule_reconnect(delay)
-                elif is_current_generation and not self._closing and should_reconnect and not is_alt_auto_reconnect:
+                elif is_current_generation and not self._closing and should_reconnect and not self._effective_auto_reconnect():
                     self._retry_delay = None
-                    self._set_status("Disconnected", "Gateway closed. Alt Auto-Reconnect is off.")
+                    self._set_status("Disconnected", "Gateway closed. Auto-Reconnect is off for this account.")
 
         async def join_vc(self, guild_id, channel_id, mute=False, deaf=False, stream=False, video=False):
             if not await self.start_gateway():
@@ -4513,9 +2791,24 @@ def vc_manager_farm_script():
             ):
                 await self.fetch_guilds(force=False)
 
+            if not self.is_in_vc or self.current_channel_id != str(channel_id):
+                self._sync_voice_from_primary_cache(guild_id, channel_id)
             if self.is_in_vc and self.current_channel_id == str(channel_id):
                 self.set_desired_voice(guild_id, channel_id, mute, deaf, stream, video)
-                if self.desired_streaming:
+                controls_differ = (
+                    bool(mute) != self.is_muted
+                    or bool(deaf) != self.is_deafened
+                    or bool(video) != self.is_camera_on
+                    or bool(stream) != self.is_streaming
+                )
+                if controls_differ:
+                    await self.set_voice_controls(
+                        mute=bool(mute),
+                        deaf=bool(deaf),
+                        stream=bool(stream),
+                        video=bool(video),
+                    )
+                elif self.desired_streaming and not self.is_streaming:
                     self._schedule_stream_start()
                 self._begin_voice_session(guild_id, channel_id)
                 self._set_status("Connected")
@@ -4569,8 +2862,10 @@ def vc_manager_farm_script():
             for _ in range(150):
                 if self.desired_channel_id != str(channel_id):
                     return False
+                if not self.is_in_vc or self.current_channel_id != str(channel_id):
+                    self._sync_voice_from_primary_cache(guild_id, channel_id)
                 if self.is_in_vc and self.current_channel_id == str(channel_id):
-                    if self.desired_streaming:
+                    if self.desired_streaming and not self.is_streaming:
                         self._schedule_stream_start()
                     self._set_status("Connected")
                     state_saved = update_saved_token(
@@ -4702,7 +2997,7 @@ def vc_manager_farm_script():
                             stream_payload = None
                         else:
                             stream_payload = {
-                                "op": 22,
+                                "op": 19,
                                 "d": {
                                     "stream_key": (
                                         f"guild:{self.current_guild_id}:"
@@ -4762,6 +3057,16 @@ def vc_manager_farm_script():
                     "Fix the scripts JSON folder permissions before restarting Nighty, or this account may rejoin its old channel."
                 )
             if not leave_guild_id or not self.ws or self.ws.closed:
+                if self.is_in_vc or self.voice_session_started_at:
+                    self._finish_voice_session("Left")
+                self.is_in_vc = False
+                self.current_channel_id = None
+                self.current_guild_id = None
+                self.is_muted = False
+                self.is_deafened = False
+                self.is_streaming = False
+                self.is_camera_on = False
+                self._resumable_voice_state = None
                 if self.user_id or save_warning:
                     self._set_status("Ready" if self.user_id else "Disconnected", save_warning)
                 return was_pending
@@ -4834,7 +3139,25 @@ def vc_manager_farm_script():
                 del token_clients[tok_id]
                 existing = None
             if not existing and token_str:
-                client = GatewayVoiceClient(token_str, name=name_str, record_id=tok_id)
+                raw_reconn = item.get("auto_reconnect_override")
+                reconn_override = as_bool(raw_reconn) if raw_reconn is not None else None
+                vendor_id = str(item.get("device_vendor_id") or "").strip()
+                if not vendor_id:
+                    vendor_id = str(uuid.uuid4())
+                    item["device_vendor_id"] = vendor_id
+                    data_changed = True
+                client = GatewayVoiceClient(
+                    token_str,
+                    name=name_str,
+                    record_id=tok_id,
+                    platform=item.get("platform", "desktop"),
+                    presence_status=item.get("presence_status", "online"),
+                    auto_reconnect_override=reconn_override,
+                    lock_channel=as_bool(item.get("lock_channel", False)),
+                    device_vendor_id=vendor_id,
+                )
+                if item.get("user_id"):
+                    client.user_id = str(item["user_id"])
                 token_clients[tok_id] = client
                 previous_voice = previous_token_states.get(tok_id, {})
                 should_restore = as_bool(item.get("stay_connected", False)) or bool(previous_voice)
@@ -4889,7 +3212,6 @@ def vc_manager_farm_script():
         runtime_state["managed_target"] = managed_target
 
     def save_reconnect_channel(channel=None):
-        data = load_data()
         target = None
         if channel is not None:
             target = {
@@ -4897,9 +3219,13 @@ def vc_manager_farm_script():
                 "channel_id": str(channel.id),
                 "channel_name": str(channel.name),
             }
-        if data.get("reconnect_channel") != target:
+
+        def _apply(data):
+            if data.get("reconnect_channel") == target:
+                return False
             data["reconnect_channel"] = target
-            save_data(data)
+
+        update_data(_apply)
 
     def set_connection_start(value):
         """Keep the live session clock available across Nighty hot reloads."""
@@ -5024,15 +3350,11 @@ def vc_manager_farm_script():
             return False, "Nighty's active Discord session token is unavailable."
 
         url = f"https://discord.com/api/v10/channels/{channel.id}/voice-status"
-        headers = {
-            "Authorization": token,
-            "Content-Type": "application/json",
-            "User-Agent": "DiscordBot (https://nighty.one, VC Manager)"
-        }
+        headers = build_discord_rest_headers(token, platform="desktop", json_body=True)
         try:
             timeout = aiohttp.ClientTimeout(total=15)
             async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.put(url, headers=headers, json={"status": status_value or None}) as response:
+                async with session.put(url, headers=headers, json={"status": status_value or None}, allow_redirects=False) as response:
                     if response.status in (200, 204):
                         return True, status_value
                     if response.status == 403:
@@ -5041,7 +3363,7 @@ def vc_manager_farm_script():
                         return False, "Discord rate-limited the status update. Try again shortly."
                     return False, f"Discord rejected the status update (HTTP {response.status})."
         except Exception as e:
-            print(f"[VC Manager] Voice channel status update failed: {e}", type_="ERROR")
+            print(f"[VC Manager] Voice channel status update failed: {sanitize_log_text(e)}", type_="ERROR")
             return False, "The voice channel status request failed."
 
     def format_duration(seconds):
@@ -5077,9 +3399,7 @@ def vc_manager_farm_script():
             return
         ended_at = datetime.now()
         duration = max(0.0, (ended_at - started_at).total_seconds())
-        data = load_data()
-        data["total_vc_time_seconds"] = float(data.get("total_vc_time_seconds", 0.0)) + duration
-        data.setdefault("sessions", []).append({
+        entry = {
             "channel_id": str(channel.id),
             "channel_name": getattr(channel, "name", "Voice Channel"),
             "guild_name": getattr(getattr(channel, "guild", None), "name", "Unknown"),
@@ -5088,8 +3408,16 @@ def vc_manager_farm_script():
             "timestamp": ended_at.isoformat(),
             "duration_seconds": duration,
             "reason": "Left",
-        })
-        save_data(data)
+        }
+
+        def _apply(data):
+            data["total_vc_time_seconds"] = float(data.get("total_vc_time_seconds", 0.0)) + duration
+            sessions = data.setdefault("sessions", [])
+            sessions.append(entry)
+            if len(sessions) > 500:
+                data["sessions"] = sessions[-500:]
+
+        update_data(_apply)
 
     def member_avatar_url(member, size=256):
         asset = getattr(member, "display_avatar", None) or getattr(member, "avatar", None)
@@ -5100,7 +3428,7 @@ def vc_manager_farm_script():
                 asset = asset.with_size(size)
         except Exception:
             pass
-        return str(getattr(asset, "url", asset) or "")
+        return safe_discord_asset_url(getattr(asset, "url", asset))
 
     def begin_participant_session(member, channel, started_at=None):
         bot_user = getattr(bot, "user", None)
@@ -5125,43 +3453,65 @@ def vc_manager_farm_script():
             "start_time": started_at if isinstance(started_at, datetime) else datetime.now(),
         }
 
-    def end_participant_session(user_id, ended_at=None):
-        active = participant_sessions.pop(str(user_id), None)
-        if not isinstance(active, dict):
-            return
+    def _build_participant_session_record(active, ended_at=None):
         start_time = active.get("start_time")
         if not isinstance(start_time, datetime):
             try:
                 start_time = datetime.fromisoformat(str(start_time))
             except (TypeError, ValueError):
                 start_time = datetime.now()
-        ended_at = ended_at if isinstance(ended_at, datetime) else datetime.now()
-        session = {
+        ended = ended_at if isinstance(ended_at, datetime) else datetime.now()
+        return {
             "guild_id": str(active.get("guild_id") or ""),
             "guild_name": str(active.get("guild_name") or "Unknown Server"),
             "channel_id": str(active.get("channel_id") or ""),
             "channel_name": str(active.get("channel_name") or "Voice Channel"),
             "start_time": start_time.isoformat(),
-            "end_time": ended_at.isoformat(),
-            "duration_seconds": max(0.0, (ended_at - start_time).total_seconds()),
+            "end_time": ended.isoformat(),
+            "duration_seconds": max(0.0, (ended - start_time).total_seconds()),
         }
-        data = load_data()
-        history = data.setdefault("participant_history", {})
-        entry = history.setdefault(str(user_id), {})
-        entry["name"] = str(active.get("name") or entry.get("name") or "User")
-        entry["avatar_url"] = str(active.get("avatar_url") or entry.get("avatar_url") or "")
-        sessions = entry.get("sessions", [])
-        if not isinstance(sessions, list):
-            sessions = []
-        sessions.append(session)
-        entry["sessions"] = [item for item in sessions if isinstance(item, dict)][-200:]
-        save_data(data)
+
+    def _persist_participant_sessions(records):
+        if not records:
+            return
+
+        def _apply(data):
+            history = data.setdefault("participant_history", {})
+            for user_id, active, session in records:
+                entry = history.setdefault(str(user_id), {})
+                entry["name"] = str(active.get("name") or entry.get("name") or "User")
+                entry["avatar_url"] = str(active.get("avatar_url") or entry.get("avatar_url") or "")
+                sessions = entry.get("sessions", [])
+                if not isinstance(sessions, list):
+                    sessions = []
+                sessions.append(session)
+                entry["sessions"] = [item for item in sessions if isinstance(item, dict)][-200:]
+            if len(history) > 500:
+                def _last_seen(kv):
+                    sess = kv[1].get("sessions", []) if isinstance(kv[1], dict) else []
+                    return str((sess[-1].get("end_time") or "") if sess and isinstance(sess[-1], dict) else "")
+                ordered = sorted(history.items(), key=_last_seen, reverse=True)[:500]
+                data["participant_history"] = dict(ordered)
+
+        update_data(_apply)
+
+    def end_participant_session(user_id, ended_at=None):
+        active = participant_sessions.pop(str(user_id), None)
+        if not isinstance(active, dict):
+            return
+        session = _build_participant_session_record(active, ended_at=ended_at)
+        _persist_participant_sessions([(str(user_id), active, session)])
 
     def close_participant_sessions(channel_id=None):
         target_channel_id = str(channel_id) if channel_id is not None else None
+        ended_at = datetime.now()
+        batch = []
         for user_id, active in list(participant_sessions.items()):
             if target_channel_id is None or str(active.get("channel_id") or "") == target_channel_id:
-                end_participant_session(user_id)
+                popped = participant_sessions.pop(user_id, None)
+                if isinstance(popped, dict):
+                    batch.append((user_id, popped, _build_participant_session_record(popped, ended_at=ended_at)))
+        _persist_participant_sessions(batch)
 
     def sync_participant_sessions(channel, members=None):
         if not channel:
@@ -5173,9 +3523,16 @@ def vc_manager_farm_script():
             str(member.id) for member in members
             if not bot_user or member.id != bot_user.id
         }
+        ended_at = datetime.now()
+        batch = []
+        target_cid = str(channel.id)
         for user_id, active in list(participant_sessions.items()):
-            if str(active.get("channel_id") or "") == str(channel.id) and user_id not in present_ids:
-                end_participant_session(user_id)
+            active_cid = str(active.get("channel_id") or "")
+            if active_cid != target_cid or user_id not in present_ids:
+                popped = participant_sessions.pop(user_id, None)
+                if isinstance(popped, dict):
+                    batch.append((user_id, popped, _build_participant_session_record(popped, ended_at=ended_at)))
+        _persist_participant_sessions(batch)
         for member in members:
             begin_participant_session(member, channel)
 
@@ -5204,6 +3561,85 @@ def vc_manager_farm_script():
             })
         return sessions
 
+
+    def get_channel_participant_entries(channel):
+        """Return all users in a voice channel, including uncached guild voice states."""
+        if not channel:
+            return [], []
+        guild = getattr(channel, "guild", None)
+        target_cid = str(getattr(channel, "id", "") or "")
+        by_id = {}
+        resolved_members = []
+
+        for m in list(getattr(channel, "members", []) or []):
+            uid = str(getattr(m, "id", "") or "")
+            if not uid:
+                continue
+            by_id[uid] = (m, getattr(m, "voice", None))
+            resolved_members.append(m)
+
+        voice_states = getattr(guild, "_voice_states", {}) if guild else {}
+        if isinstance(voice_states, dict):
+            for raw_uid, vs in list(voice_states.items()):
+                sc = getattr(vs, "channel", None)
+                sc_id = getattr(sc, "id", None)
+                if sc_id is None:
+                    sc_id = getattr(vs, "channel_id", None)
+                if str(sc_id or "") != target_cid:
+                    continue
+                uid = str(raw_uid or "")
+                if not uid or uid in by_id:
+                    continue
+                m = getattr(vs, "member", None)
+                if m is None and guild and uid.isdigit():
+                    m = guild.get_member(int(uid))
+                if m is None and uid.isdigit() and hasattr(bot, "get_user"):
+                    try:
+                        m = bot.get_user(int(uid))
+                    except Exception:
+                        m = None
+                by_id[uid] = (m, vs)
+                if m is not None:
+                    resolved_members.append(m)
+
+        rows = []
+        for uid, (m, vs) in by_id.items():
+            flags = []
+            if vs is not None:
+                if getattr(vs, "mute", False):
+                    flags.append("Server Mute")
+                elif getattr(vs, "self_mute", False):
+                    flags.append("Mute")
+                if getattr(vs, "deaf", False):
+                    flags.append("Server Deaf")
+                elif getattr(vs, "self_deaf", False):
+                    flags.append("Deaf")
+                if getattr(vs, "self_stream", False) or getattr(vs, "streaming", False):
+                    flags.append("Stream")
+                if getattr(vs, "self_video", False):
+                    flags.append("Camera")
+            if m is not None:
+                disp = str(getattr(m, "display_name", getattr(m, "global_name", getattr(m, "name", f"User {uid[-4:]}"))))
+                uname = str(getattr(m, "name", ""))
+                avatar = member_avatar_url(m, 128)
+                is_bot = bool(getattr(m, "bot", False))
+            else:
+                disp = f"User {uid[-4:]}"
+                uname = uid
+                idx = (int(uid) >> 22) % 6 if uid.isdigit() else 0
+                avatar = f"https://cdn.discordapp.com/embed/avatars/{idx}.png"
+                is_bot = False
+            rows.append({
+                "id": uid,
+                "name": disp,
+                "username": uname,
+                "avatar_url": avatar,
+                "voice_state": " | ".join(flags) if flags else "Active",
+                "flags": flags,
+                "is_bot": is_bot,
+            })
+        rows.sort(key=lambda r: r["name"].casefold())
+        return rows, resolved_members
 
     def get_primary_session_history(include_live=True):
         sessions = [
@@ -5355,7 +3791,7 @@ def vc_manager_farm_script():
                 if not user_id:
                     return False
                 payload = {
-                    "op": 22,
+                    "op": 19,
                     "d": {"stream_key": f"guild:{guild_id}:{channel_id}:{user_id}"}
                 }
 
@@ -5369,7 +3805,7 @@ def vc_manager_farm_script():
                 return False
             return True
         except Exception as e:
-            print(f"[VC Manager] Error sending stream state: {e}", type_="ERROR")
+            print(f"[VC Manager] Error sending stream state: {sanitize_log_text(e)}", type_="ERROR")
             return False
 
     def schedule_primary_stream_start(guild_id, channel_id):
@@ -5456,11 +3892,11 @@ def vc_manager_farm_script():
                 return await send_stream_state(guild_id, channel_id, requested_stream_state)
             return True
         except Exception as e:
-            print(f"[VC Manager] Error sending voice state: {e}", type_="ERROR")
+            print(f"[VC Manager] Error sending voice state: {sanitize_log_text(e)}", type_="ERROR")
             return False
 
     async def update_voice_state(mute=None, deaf=None, stream=None, video=None):
-        nonlocal is_muted, is_deafened, is_streaming, is_camera_on
+        nonlocal is_muted, is_deafened, is_streaming, is_camera_on, _primary_stream_pending_until
         runtime_state.pop("primary_control_save_error", None)
         cur = get_current_voice_channel()
         if not cur:
@@ -5477,6 +3913,10 @@ def vc_manager_farm_script():
             is_camera_on = as_bool(video)
 
         requested_stream_state = as_bool(stream) if stream is not None else None
+        if requested_stream_state is True:
+            _primary_stream_pending_until = time.monotonic() + 8.0
+        elif requested_stream_state is False:
+            _primary_stream_pending_until = 0.0
         if stream is not None and mute is None and deaf is None and video is None:
             res = await send_stream_state(cur.guild.id, cur.id, requested_stream_state)
         else:
@@ -5486,7 +3926,8 @@ def vc_manager_farm_script():
 
         if not res:
             is_muted, is_deafened, is_streaming, is_camera_on = old_state
-            update_all_ui()
+            _primary_stream_pending_until = 0.0
+            update_all_ui(force=True)
             return False
 
         # VOICE_STATE_UPDATE may report the old stream value between gateway
@@ -5494,23 +3935,25 @@ def vc_manager_farm_script():
         if requested_stream_state is not None:
             is_streaming = requested_stream_state
 
-        data = load_data()
-        data["settings"]["muted"] = is_muted
-        data["settings"]["deafened"] = is_deafened
-        data["settings"]["streaming"] = is_streaming
-        data["settings"]["camera_on"] = is_camera_on
-        if not save_data(data):
+        def _save_controls(data):
+            data["settings"]["muted"] = is_muted
+            data["settings"]["deafened"] = is_deafened
+            data["settings"]["streaming"] = is_streaming
+            data["settings"]["camera_on"] = is_camera_on
+
+        if not update_data(_save_controls):
             runtime_state["primary_control_save_error"] = (
                 "Discord applied the control, but Nighty could not save it for the next restart. "
                 "Check the scripts JSON folder permissions."
             )
 
-        await sync_managed_voice_controls(
-            mute=mute,
-            deaf=deaf,
-            stream=stream,
-            video=video,
-        )
+        if is_mirror_controls:
+            await sync_managed_voice_controls(
+                mute=mute,
+                deaf=deaf,
+                stream=stream,
+                video=video,
+            )
         update_all_ui()
         return True
 
@@ -5538,7 +3981,7 @@ def vc_manager_farm_script():
                 updated += 1
             elif isinstance(result, Exception):
                 print(
-                    f"[VC Manager] Could not sync voice controls for {client.name}: {result}",
+                    f"[VC Manager] Could not sync voice controls for {client.name}: {sanitize_log_text(result)}",
                     type_="ERROR",
                 )
                 client._set_status(
@@ -5551,6 +3994,13 @@ def vc_manager_farm_script():
     async def connect(guild_id, channel_id):
         nonlocal intentional_disconnect, active_channel
         intentional_disconnect = False
+        prev_channel = get_current_voice_channel() or active_channel
+        prev_guild_id = str(getattr(getattr(prev_channel, "guild", None), "id", "") or "")
+        if prev_channel and prev_guild_id and prev_guild_id != str(guild_id):
+            close_participant_sessions(getattr(prev_channel, "id", None))
+            if connection_start_time:
+                record_session(prev_channel, connection_start_time)
+                set_connection_start(None)
         channel = bot.get_channel(int(channel_id)) if str(channel_id).isdigit() else None
         set_managed_target(guild_id, channel_id, getattr(channel, "name", "Voice Channel"))
         active_channel = channel
@@ -5561,7 +4011,7 @@ def vc_manager_farm_script():
         return sent
 
     async def disconnect_from_voice(intentional=True):
-        nonlocal intentional_disconnect, active_channel
+        nonlocal intentional_disconnect, active_channel, disconnect_task
         intentional_disconnect = intentional
         sent = False
         cached_channel = active_channel
@@ -5576,7 +4026,12 @@ def vc_manager_farm_script():
             set_connection_start(None)
             sent = await send_voice_state(target_guild_id, None)
             if sent:
+                close_participant_sessions(getattr(channel, "id", None))
                 record_session(channel, started_at)
+                if disconnect_task and not disconnect_task.done():
+                    disconnect_task.cancel()
+                disconnect_task = None
+                runtime_state["disconnect_deadline_ts"] = None
                 active_channel = None
                 set_managed_target()
                 if intentional:
@@ -5587,7 +4042,7 @@ def vc_manager_farm_script():
                 set_connection_start(started_at)
         except Exception as e:
             set_connection_start(started_at)
-            print(f"[VC Manager] Disconnect failed: {e}", type_="ERROR")
+            print(f"[VC Manager] Disconnect failed: {sanitize_log_text(e)}", type_="ERROR")
         return sent
 
     async def sync_voice_state(update_ui=True):
@@ -5616,23 +4071,35 @@ def vc_manager_farm_script():
         if disconnect_task and not disconnect_task.done():
             disconnect_task.cancel()
         disconnect_task = None
+        runtime_state["disconnect_deadline_ts"] = None
 
         if minutes is None or minutes <= 0:
+            try:
+                update_all_ui()
+            except (NameError, RuntimeError):
+                pass
             return
         if not is_actually_connected():
             return
 
+        runtime_state["disconnect_deadline_ts"] = time.time() + float(minutes) * 60
+
         async def timer():
             try:
                 await asyncio.sleep(float(minutes) * 60)
+                runtime_state["disconnect_deadline_ts"] = None
                 if is_actually_connected():
                     await disconnect_from_voice(intentional=True)
             except asyncio.CancelledError:
                 pass
             except Exception as e:
-                print(f"[VC Manager] Auto-disconnect error: {e}", type_="ERROR")
+                print(f"[VC Manager] Auto-disconnect error: {sanitize_log_text(e)}", type_="ERROR")
 
         disconnect_task = safe_create_task(timer())
+        try:
+            update_all_ui()
+        except (NameError, RuntimeError):
+            pass
 
     # ==================== EVENT LISTENERS ====================
 
@@ -5667,19 +4134,21 @@ def vc_manager_farm_script():
             if new_channel and str(new_channel.id) != target_channel_id:
                 if is_lock_channel and not intentional_disconnect:
                     now_mono = time.monotonic()
-                    if now_mono - _last_anti_move_at >= 3.0:
+                    existing_snap = runtime_state.get("primary_snap_back")
+                    if not existing_snap or existing_snap.done():
+                        wait_s = max(0.6, 3.0 - (now_mono - _last_anti_move_at))
                         _last_anti_move_at = now_mono
                         saved_guild = target_guild_id
                         saved_channel = target_channel_id
 
                         async def snap_back():
-                            await asyncio.sleep(0.6)
+                            await asyncio.sleep(wait_s)
                             if runtime_state.get("closed") or not is_lock_channel or intentional_disconnect:
                                 return
                             await connect(saved_guild, saved_channel)
 
-                        safe_create_task(snap_back())
-                        return
+                        runtime_state["primary_snap_back"] = safe_create_task(snap_back())
+                    return
                 if old_channel and str(old_channel.id) == target_channel_id:
                     close_participant_sessions(old_channel.id)
                     record_session(old_channel, connection_start_time)
@@ -5780,7 +4249,7 @@ def vc_manager_farm_script():
                     is_streaming,
                     is_camera_on,
                 )
-                if current_controls != previous_controls:
+                if is_mirror_controls and current_controls != previous_controls:
                     await sync_managed_voice_controls(
                         mute=is_muted,
                         deaf=is_deafened,
@@ -5797,7 +4266,7 @@ def vc_manager_farm_script():
         before_ch = getattr(before, "channel", None) if before else None
         after_ch = getattr(after, "channel", None) if after else None
 
-        # Channel Capacity Sniper: auto-join the instant a slot opens in the sniped channel.
+        # Channel Capacity Sniper: join the instant a slot opens in the sniped channel.
         if (
             sniper_target
             and before_ch
@@ -5805,7 +4274,7 @@ def vc_manager_farm_script():
             and (not after_ch or str(after_ch.id) != str(before_ch.id))
         ):
             limit = int(getattr(before_ch, "user_limit", 0) or 0)
-            members_now = len(getattr(before_ch, "members", []) or [])
+            members_now = len(get_channel_participant_entries(before_ch)[0])
             if limit == 0 or members_now < limit:
                 sniped = dict(sniper_target)
                 sniper_target = None
@@ -5868,10 +4337,11 @@ def vc_manager_farm_script():
             begin_participant_session(member, cur)
 
         # Leave when alone check
-        if is_leave_when_alone:
+        if is_leave_when_alone and was_here and not is_here:
+            part_entries, _ = get_channel_participant_entries(cur)
             other_people = [
-                m for m in getattr(cur, "members", [])
-                if m.id != bot_user.id and not getattr(m, "bot", False)
+                p for p in part_entries
+                if p["id"] != str(bot_user.id) and not p.get("is_bot", False)
             ]
             if not other_people:
                 await disconnect_from_voice(intentional=True)
@@ -5917,14 +4387,14 @@ def vc_manager_farm_script():
             if old_group and getattr(old_group, "description", None) == "Control VC Manager voice sessions":
                 tree.remove_command("vc")
         except Exception as error:
-            print(f"[VC Manager] Could not retire the old /vc group: {error}", type_="ERROR")
+            print(f"[VC Manager] Could not retire the old /vc group: {sanitize_log_text(error)}", type_="ERROR")
 
     if slash_bot_app and isinstance(previous_runtime, dict):
         for event_name, previous_listener in previous_runtime.get("app_listeners", ()):
             try:
                 slash_bot_app.remove_listener(previous_listener, event_name)
             except Exception as error:
-                print(f"[VC Manager] Could not remove a stale slash listener: {error}", type_="ERROR")
+                print(f"[VC Manager] Could not remove a stale slash listener: {sanitize_log_text(error)}", type_="ERROR")
     runtime_state["app_listeners"] = []
 
     # Remove legacy VC text commands left in Nighty's registry after a reload.
@@ -5961,16 +4431,11 @@ def vc_manager_farm_script():
         return save_data(data)
 
     def sync_command_settings_ui(settings=None):
-        settings = settings or get_slash_response_settings()
-        toggle_keys = {
-            "command_ephemeral_toggle": "ephemeral",
-            "command_theme_toggle": "use_theme",
-            "command_detailed_toggle": "detailed_status",
-        }
-        for ref_name, setting_key in toggle_keys.items():
-            toggle = ui_refs.get(ref_name)
-            if toggle:
-                toggle.checked = bool(settings.get(setting_key, True))
+        try:
+            if ui_refs:
+                update_all_ui()
+        except (NameError, RuntimeError):
+            pass
 
     def slash_theme_layout(content, footer=None):
         """Build Discord Components V2 using nes's Nighty V2 theme schema."""
@@ -6239,7 +4704,7 @@ def vc_manager_farm_script():
                     try:
                         handler = app_commands_api.describe(**describe)(handler)
                     except Exception as e:
-                        print(f"[VC Manager Slash] Option descriptions failed: {e}", type_="ERROR")
+                        print(f"[VC Manager Slash] Option descriptions failed: {sanitize_log_text(e)}", type_="ERROR")
                 def register(group_name):
                     return slash_command_api(
                         name=name,
@@ -6274,7 +4739,7 @@ def vc_manager_farm_script():
         owner_id = getattr(getattr(bot, "user", None), "id", None)
         if caller_id and owner_id and str(caller_id) == str(owner_id):
             return True
-        await ctx.error("Only the Nighty account owner can control VC Manager.")
+        await ctx.send_v2("VC Manager", "Only the Nighty account owner can control VC Manager.", ephemeral=True)
         return False
 
     def is_voice_channel(channel):
@@ -6283,10 +4748,26 @@ def vc_manager_farm_script():
         channel_type = str(getattr(channel, "type", "")).lower()
         return "voice" in channel_type or "stage" in channel_type or hasattr(channel, "bitrate")
 
+    def extract_channel_id(raw_value):
+        """Extract a numeric channel ID from a raw ID, <#mention>, or Discord channel URL."""
+        text = str(raw_value or "").strip()
+        if not text:
+            return ""
+        if text.isdigit():
+            return text
+        url_match = re.search(r"discord(?:app)?\.com/channels/(?:\d+|@me)/(\d{15,22})", text)
+        if url_match:
+            return url_match.group(1)
+        mention_match = re.fullmatch(r"<#(\d{15,22})>", text)
+        if mention_match:
+            return mention_match.group(1)
+        return ""
+
     def find_voice_channel(query, preferred_guild=None):
         query = str(query or "").strip()
-        if query.isdigit():
-            channel = bot.get_channel(int(query))
+        extracted_id = extract_channel_id(query)
+        if extracted_id:
+            channel = bot.get_channel(int(extracted_id))
             if is_voice_channel(channel):
                 return channel
         guilds = list(getattr(bot, "guilds", []))
@@ -6329,6 +4810,10 @@ def vc_manager_farm_script():
             try:
                 @slash_vc_join.autocomplete("channel")
                 async def slash_vc_join_autocomplete(interaction, current: str):
+                    caller_id = getattr(getattr(interaction, "user", None), "id", None)
+                    owner_id = getattr(getattr(bot, "user", None), "id", None)
+                    if not caller_id or not owner_id or str(caller_id) != str(owner_id):
+                        return []
                     query = str(current or "").strip().casefold()
                     preferred_guild = getattr(interaction, "guild", None)
                     guilds = list(getattr(bot, "guilds", []))
@@ -6344,7 +4829,7 @@ def vc_manager_farm_script():
                             haystack = f"{c_name} {g_name} {c_id}".casefold()
                             if query and query not in haystack:
                                 continue
-                            count = len(getattr(ch, "members", []))
+                            count = len(get_channel_participant_entries(ch)[0])
                             limit = int(getattr(ch, "user_limit", 0) or 0)
                             cap = str(limit) if limit > 0 else "∞"
                             label = f"#{c_name} ({count}/{cap}) - {g_name}"[:100]
@@ -6353,7 +4838,7 @@ def vc_manager_farm_script():
                                 return choices
                     return choices
             except Exception as error:
-                print(f"[VC Manager Slash] Join autocomplete skipped: {error}", type_="ERROR")
+                print(f"[VC Manager Slash] Join autocomplete skipped: {sanitize_log_text(error)}", type_="ERROR")
 
         @vc_group.command(
             name="load",
@@ -6398,20 +4883,20 @@ def vc_manager_farm_script():
                 stream_task = schedule_primary_stream_start(guild.id, target.id)
                 stream_started = bool(await stream_task)
                 is_streaming = True
-                data = load_data()
-                data["settings"].update({
-                    "muted": True,
-                    "deafened": True,
-                    "streaming": True,
-                    "camera_on": True
-                })
-                save_data(data)
+                def _save_load_ctrls(data):
+                    data["settings"].update({
+                        "muted": True,
+                        "deafened": True,
+                        "streaming": True,
+                        "camera_on": True
+                    })
+                update_data(_save_load_ctrls)
             else:
                 is_muted, is_deafened, is_streaming, is_camera_on = old_state
                 set_managed_target()
 
             await sync_voice_state(update_ui=True)
-            if joined:
+            if joined and is_mirror_controls:
                 await sync_managed_voice_controls(
                     mute=True,
                     deaf=True,
@@ -6520,11 +5005,14 @@ def vc_manager_farm_script():
             current = get_current_voice_channel()
             if not current:
                 return await ctx.error("Connect through VC Manager first.")
-            members = list(getattr(current, "members", []))
-            names = "\n".join(f"- {getattr(member, 'display_name', member.name)}" for member in members)
+            entries, _ = get_channel_participant_entries(current)
+            names = "\n".join(
+                f"- **{item['name']}** (`{item['id']}`) · {item['voice_state']}"
+                for item in entries
+            )
             await ctx.send_v2(
                 format_channel_name(current.name),
-                f"**Participants:** {len(members)}\n{names or 'No active users'}"
+                f"**Participants:** {len(entries)}\n{names or 'No active users'}"
             )
 
         def history_page(page):
@@ -6545,7 +5033,9 @@ def vc_manager_farm_script():
             content = "\n\n".join(lines)
             return content, page, total_pages, len(sessions)
 
-        class HistoryView(discord_api.ui.LayoutView):
+        _LayoutViewBase = getattr(getattr(discord_api, "ui", None), "LayoutView", None)
+
+        class HistoryView(_LayoutViewBase or object):
             def __init__(self, owner_id, page=1):
                 super().__init__(timeout=300)
                 self.owner_id = str(owner_id)
@@ -6609,6 +5099,12 @@ def vc_manager_farm_script():
                 await ctx.interaction.response.defer(
                     thinking=True,
                     ephemeral=effective_private(get_slash_response_settings()["ephemeral"]),
+                )
+            if _LayoutViewBase is None:
+                content, cur_page, total_pages, session_count = history_page(page)
+                return await ctx.send_v2(
+                    f"Voice Session History ({cur_page}/{total_pages})",
+                    f"{content}\n\n**Sessions:** {session_count}",
                 )
             await ctx.send_layout(HistoryView(ctx.user.id, page))
 
@@ -6700,7 +5196,7 @@ def vc_manager_farm_script():
                 f"**Managed accounts connected:** {connected_accounts} / {len(token_clients)}"
             )
 
-        class SettingsView(discord_api.ui.LayoutView):
+        class SettingsView(_LayoutViewBase or object):
             SETTING_ROWS = (
                 ("ephemeral", "Ephemeral responses", "Only you can see command replies"),
                 ("use_theme", "Nighty V2 theme", "Use the active Components V2 theme"),
@@ -6820,6 +5316,14 @@ def vc_manager_farm_script():
                     )
             sync_command_settings_ui(settings)
             notice = "Saved the command options." if changed else ""
+            if _LayoutViewBase is None:
+                summary = "\n".join(
+                    f"**{label}:** {'Enabled' if settings[key] else 'Disabled'}"
+                    for key, label, _ in SettingsView.SETTING_ROWS
+                )
+                if notice:
+                    summary += f"\n\n{notice}"
+                return await ctx.send_v2("VC Manager Command Settings", summary)
             await ctx.send_layout(SettingsView(ctx.user.id, notice=notice))
 
         @vc_group.command(
@@ -6908,7 +5412,11 @@ def vc_manager_farm_script():
                 for idx, client in enumerate(clients_list):
                     if idx > 0:
                         await asyncio.sleep(0.35)
-                    ok, _, err = await verify_discord_token(client.token)
+                    ok, _, err = await verify_discord_token(
+                        client.token,
+                        platform=client.platform,
+                        device_vendor_id=client.device_vendor_id,
+                    )
                     if ok:
                         healthy += 1
                         client._terminal_failure = False
@@ -6939,8 +5447,8 @@ def vc_manager_farm_script():
             data = load_data()
             data["settings"]["lock_channel"] = enabled
             save_data(data)
-            if "lock_channel_toggle" in ui_refs:
-                ui_refs["lock_channel_toggle"].checked = enabled
+            if ui_refs:
+                update_all_ui()
             await ctx.send_v2(
                 "Channel Lock",
                 f"Channel lock (anti-move) is now **{'enabled' if enabled else 'disabled'}**.",
@@ -6961,8 +5469,8 @@ def vc_manager_farm_script():
                 data = load_data()
                 data["settings"]["auto_follow"] = False
                 save_data(data)
-                if "follow_toggle" in ui_refs:
-                    ui_refs["follow_toggle"].checked = False
+                if ui_refs:
+                    update_all_ui()
                 return await ctx.send_v2("Auto-Follow", "Auto-follow disabled.")
             cleaned = re.sub(r"\D", "", raw)
             if not cleaned:
@@ -6973,10 +5481,8 @@ def vc_manager_farm_script():
             data["settings"]["auto_follow"] = True
             data["settings"]["follow_target_id"] = cleaned
             save_data(data)
-            if "follow_toggle" in ui_refs:
-                ui_refs["follow_toggle"].checked = True
-            if "follow_target_input" in ui_refs:
-                ui_refs["follow_target_input"].value = cleaned
+            if ui_refs:
+                update_all_ui()
             await ctx.send_v2("Auto-Follow", f"Now following user `{cleaned}`.")
 
         @vc_group.command(
@@ -7045,7 +5551,9 @@ def vc_manager_farm_script():
                 current = get_current_voice_channel()
                 if not current:
                     return await ctx.error("Connect through VC Manager before saving a preset.")
-                presets[preset_name] = {
+                if preset_name not in presets and len(presets) >= 100:
+                    return await ctx.error("Preset limit (100) reached. Delete an unused preset first.")
+                entry_payload = {
                     "guild_id": str(current.guild.id),
                     "guild_name": str(current.guild.name),
                     "channel_id": str(current.id),
@@ -7055,7 +5563,7 @@ def vc_manager_farm_script():
                     "streaming": bool(is_streaming),
                     "camera_on": bool(is_camera_on),
                 }
-                if not save_data(data):
+                if not update_data(lambda d: d.setdefault("presets", {}).__setitem__(preset_name, entry_payload)):
                     return await ctx.error("Nighty could not save the preset.")
                 try:
                     refresh_preset_items(select_name=preset_name)
@@ -7069,8 +5577,7 @@ def vc_manager_farm_script():
             if action == "delete":
                 if preset_name not in presets:
                     return await ctx.error(f"Preset `{preset_name}` does not exist.")
-                presets.pop(preset_name, None)
-                save_data(data)
+                update_data(lambda d: d.setdefault("presets", {}).pop(preset_name, None))
                 try:
                     refresh_preset_items()
                 except (NameError, RuntimeError):
@@ -7086,16 +5593,26 @@ def vc_manager_farm_script():
                         thinking=True,
                         ephemeral=effective_private(ctx._ephemeral),
                     )
+                old_state = (is_muted, is_deafened, is_streaming, is_camera_on)
                 is_muted = bool(entry.get("muted", False))
                 is_deafened = bool(entry.get("deafened", False))
                 is_streaming = bool(entry.get("streaming", False))
                 is_camera_on = bool(entry.get("camera_on", False))
                 ok = await connect(entry["guild_id"], entry["channel_id"])
                 if not ok:
+                    is_muted, is_deafened, is_streaming, is_camera_on = old_state
                     return await ctx.error(f"Could not connect to preset **{preset_name}**.")
+                update_data(lambda d: d["settings"].update({"muted": is_muted, "deafened": is_deafened, "streaming": is_streaming, "camera_on": is_camera_on}))
                 if is_streaming:
                     schedule_primary_stream_start(entry["guild_id"], entry["channel_id"])
                 await sync_voice_state(update_ui=True)
+                if is_mirror_controls:
+                    await sync_managed_voice_controls(
+                        mute=is_muted,
+                        deaf=is_deafened,
+                        stream=is_streaming,
+                        video=is_camera_on,
+                    )
                 await ctx.send_v2(
                     "Preset Loaded",
                     f"Loaded **{preset_name}** ({format_channel_name(entry.get('channel_name', '?'))}).",
@@ -7105,6 +5622,10 @@ def vc_manager_farm_script():
             try:
                 @slash_vc_preset.autocomplete("name")
                 async def slash_vc_preset_autocomplete(interaction, current: str):
+                    caller_id = getattr(getattr(interaction, "user", None), "id", None)
+                    owner_id = getattr(getattr(bot, "user", None), "id", None)
+                    if not caller_id or not owner_id or str(caller_id) != str(owner_id):
+                        return []
                     query = str(current or "").strip().casefold()
                     presets = load_data().get("presets", {})
                     return [
@@ -7154,14 +5675,14 @@ def vc_manager_farm_script():
                 return await ctx.error(f"Could not join {format_channel_name(target['channel_name'])}.")
 
             uid = re.sub(r"\D", "", str(user_id or ""))
-            if not uid:
-                return await ctx.error("Provide a valid Discord user ID.")
+            if not uid or not (17 <= len(uid) <= 20):
+                return await ctx.error("Provide a valid Discord user ID (17-20 digits).")
 
             if action == "add":
+                if uid not in watchlist_ids and len(watchlist_ids) >= 100:
+                    return await ctx.error("Watchlist limit (100) reached. Remove an entry first.")
                 watchlist_ids.add(uid)
-                data = load_data()
-                data["watchlist"] = sorted(watchlist_ids)
-                save_data(data)
+                update_data(lambda d: d.__setitem__("watchlist", sorted(watchlist_ids)))
                 update_watchlist_sniper_ui()
                 return await ctx.send_v2("Watchlist", f"Added `{uid}` to your watchlist.")
 
@@ -7169,9 +5690,7 @@ def vc_manager_farm_script():
                 if uid not in watchlist_ids:
                     return await ctx.error(f"`{uid}` is not on your watchlist.")
                 watchlist_ids.discard(uid)
-                data = load_data()
-                data["watchlist"] = sorted(watchlist_ids)
-                save_data(data)
+                update_data(lambda d: d.__setitem__("watchlist", sorted(watchlist_ids)))
                 update_watchlist_sniper_ui()
                 return await ctx.send_v2("Watchlist", f"Removed `{uid}` from your watchlist.")
 
@@ -7197,7 +5716,7 @@ def vc_manager_farm_script():
             if not target or not getattr(target, "guild", None):
                 return await ctx.error(f"Could not find voice channel `{raw}`.")
             limit = int(getattr(target, "user_limit", 0) or 0)
-            members_now = len(getattr(target, "members", []) or [])
+            members_now = len(get_channel_participant_entries(target)[0])
             if limit == 0 or members_now < limit:
                 if await connect(target.guild.id, target.id):
                     await sync_voice_state(update_ui=True)
@@ -7222,6 +5741,10 @@ def vc_manager_farm_script():
             try:
                 @slash_vc_snipe.autocomplete("channel")
                 async def slash_vc_snipe_autocomplete(interaction, current: str):
+                    caller_id = getattr(getattr(interaction, "user", None), "id", None)
+                    owner_id = getattr(getattr(bot, "user", None), "id", None)
+                    if not caller_id or not owner_id or str(caller_id) != str(owner_id):
+                        return []
                     query = str(current or "").strip().casefold()
                     choices = []
                     if not query or query in "off":
@@ -7233,7 +5756,7 @@ def vc_manager_farm_script():
                             c_id = str(getattr(ch, "id", ""))
                             if query and query not in f"{c_name} {g_name} {c_id}".casefold():
                                 continue
-                            count = len(getattr(ch, "members", []))
+                            count = len(get_channel_participant_entries(ch)[0])
                             limit = int(getattr(ch, "user_limit", 0) or 0)
                             cap = str(limit) if limit > 0 else "∞"
                             tag = " [FULL]" if limit > 0 and count >= limit else ""
@@ -7301,878 +5824,1530 @@ def vc_manager_farm_script():
                 command_list.replace("`/vc ", f"`/{vc_group.name} "),
             )
 
-    # ==================== UI CONSTRUCTION ====================
+    # ==================== UI CONSTRUCTION (NIGHTYKIT) ====================
 
     tab = Tab(name="VC Manager", icon="users", gap=4)
 
-    # 1. MAIN 2-COLUMN GRID
-    main = tab.create_container(type="columns", width="full", height="auto", gap=4)
+    # Real Nighty containers and cards so every surface inherits Nighty's active theme.
+    main_cols = tab.create_container(type="columns", width="full", height="auto", gap=4)
 
-    # ===== COLUMN 1 (LEFT) =====
-    col1 = main.create_container(type="rows", width="auto", height="auto", gap=4)
+    # Left column: Connection + Participants
+    left_col = main_cols.create_container(type="rows", width="auto", height="auto", gap=4)
+    conn_card = left_col.create_card(width="auto", height="auto", gap=2, disallow_shrink=True)
+    parts_card = left_col.create_card(width="auto", height="auto", gap=2, disallow_shrink=True)
 
-    # Primary connection card
-    connection_card = col1.create_card(height="auto", gap=3, disallow_shrink=True)
-    connection_card.create_ui_element(
-        UI.Text,
-        content=f"VC Manager v{SCRIPT_VERSION}",
-        size="lg",
-        weight="bold",
+    # Right column: Status row (2 even cards) + Voice Controls + Automation
+    right_col = main_cols.create_container(type="rows", width="full", height="auto", gap=4)
+    status_row = right_col.create_container(type="columns", width="full", height="auto", gap=4)
+    vstatus_card = status_row.create_card(width="auto", height="auto", gap=2, disallow_shrink=True)
+    cstatus_card = status_row.create_card(width="full", height="auto", gap=2)
+    controls_card = right_col.create_card(width="full", height="auto", gap=2, disallow_shrink=True)
+    auto_card = right_col.create_card(width="full", height="auto", gap=2, disallow_shrink=True)
+
+    # Multi-account section: Setup row (2 even cards) + Managed Accounts table
+    multi_cols = tab.create_container(type="rows", width="full", height="auto", gap=4)
+    multi_setup_row = multi_cols.create_container(type="columns", width="full", height="auto", gap=4)
+    tok_add_card = multi_setup_row.create_card(width="full", height="auto", gap=2)
+    tok_dest_card = multi_setup_row.create_card(width="full", height="auto", gap=2)
+    tok_tbl_card = multi_cols.create_card(width="full", height="auto", gap=2)
+
+    VIEW_KEYS = (
+        "vc_conn",
+        "vc_parts",
+        "vc_vstatus",
+        "vc_cstatus",
+        "vc_ctrls",
+        "vc_auto",
+        "vc_tok_add",
+        "vc_tok_dest",
+        "vc_tok_tbl",
     )
 
-    initial_guild_items = [
-        {
-            "id": str(g.id),
-            "title": g.name,
-            "iconUrl": get_guild_icon_url(g)
-        }
-        for g in getattr(bot, "guilds", [])
-    ]
-    initial_servers = [{"id": "none", "title": "Select a server"}] + initial_guild_items
-    if not initial_guild_items:
-        initial_servers = [{"id": "none", "title": "No servers found"}]
-    server_select = connection_card.create_ui_element(
-        UI.Select,
-        label="Select Server",
-        items=initial_servers,
-        selected_items=["none"],
-        mode="single",
-        full_width=True
-    )
-
-    channel_select = connection_card.create_ui_element(
-        UI.Select,
-        label="Select Voice Channel",
-        items=[{"id": "none", "title": "Select a server first"}],
-        selected_items=["none"],
-        mode="single",
-        full_width=True
-    )
-
-    direct_channel_input = connection_card.create_ui_element(
-        UI.Input,
-        label="Direct Channel ID (Optional)",
-        placeholder="e.g. 123456789012345678",
-        full_width=True
-    )
-
-    btn_group = connection_card.create_group(type="columns", gap=2)
-    join_button = btn_group.create_ui_element(UI.Button, label="Join Voice", variant="solid", color="primary")
-    leave_button = btn_group.create_ui_element(UI.Button, label="Disconnect", variant="solid", color="danger", disabled=True)
-    refresh_list_button = btn_group.create_ui_element(UI.Button, label="Refresh", variant="ghost", color="default")
-
-    ui_refs["server_select"] = server_select
-    ui_refs["channel_select"] = channel_select
-    ui_refs["direct_channel_input"] = direct_channel_input
-    ui_refs["join_button"] = join_button
-    ui_refs["leave_button"] = leave_button
-
-    # Participants Card
-    participants_card = col1.create_card(height="auto", gap=3, disallow_shrink=True)
-    participants_title = participants_card.create_ui_element(UI.Text, content="Channel Participants (0)", size="base", weight="bold")
-    ui_refs["participants_title"] = participants_title
-
-    participant_pager_id = f"vc-participant-pager-{id(participants_card)}"
-    participants_pager = participants_card.create_ui_element(
-        UI.ParticipantPager,
-        pager_id=participant_pager_id,
-        on_select=lambda payload: handle_participant_profile(payload)
-    )
-    ui_refs["participants_pager"] = participants_pager
-
-    # ===== COLUMN 2 (RIGHT) =====
-    col2 = main.create_container(type="rows", width="full", height="auto", gap=4)
-
-    # Place connection and channel status on one row.
-    status_row = col2.create_container(type="columns", width="full", height="auto", gap=4)
-    # Give Voice Status its content width and Channel Status the remaining space.
-    status_card = status_row.create_card(width="auto", height="auto", gap=2, disallow_shrink=True)
-    status_card.create_ui_element(UI.Text, content="Voice Status", size="base", weight="bold")
-
-    status_text = status_card.create_ui_element(UI.Text, content="🔴  Disconnected", size="base", weight="bold")
-    guild_name_text = status_card.create_ui_element(UI.Text, content="Server: -", size="sm")
-    channel_name_text = status_card.create_ui_element(UI.Text, content="Channel: -", size="sm")
-    channel_id_text = status_card.create_ui_element(UI.Text, content="ID: -", size="sm")
-    session_time_text = status_card.create_ui_element(UI.Text, content="Session: 0s", size="sm")
-    total_time_text = status_card.create_ui_element(UI.Text, content="Total Time: 0s", size="sm")
-
-    modal_btn_group = status_card.create_group(type="columns", gap=2)
-    details_btn = modal_btn_group.create_ui_element(UI.Button, label="Channel Details", variant="bordered", color="default")
-    logs_btn = modal_btn_group.create_ui_element(UI.Button, label="Session Logs", variant="bordered", color="default")
-    analytics_btn = modal_btn_group.create_ui_element(UI.Button, label="Analytics", variant="bordered", color="primary")
-
-    ui_refs["status_text"] = status_text
-    ui_refs["guild_name_text"] = guild_name_text
-    ui_refs["channel_name_text"] = channel_name_text
-    ui_refs["channel_id_text"] = channel_id_text
-    ui_refs["session_time_text"] = session_time_text
-    ui_refs["total_time_text"] = total_time_text
-
-    channel_status_card = status_row.create_card(width="full", height="auto", gap=2)
-    channel_status_card.create_ui_element(UI.Text, content="Channel Status", size="base", weight="bold")
-    voice_status_input = channel_status_card.create_ui_element(
-        UI.Input,
-        label="Voice Channel Status",
-        placeholder="Enter a status...",
-        full_width=True,
-        disabled=True
-    )
-    voice_status_hint = channel_status_card.create_ui_element(
-        UI.Text,
-        content="Connect through VC Manager to edit the channel status.",
-        size="sm"
-    )
-    channel_status_buttons = channel_status_card.create_group(type="columns", gap=2)
-    set_channel_status_btn = channel_status_buttons.create_ui_element(
-        UI.Button, label="Set Status", variant="solid", color="primary", disabled=True
-    )
-    clear_channel_status_btn = channel_status_buttons.create_ui_element(
-        UI.Button, label="Clear", variant="bordered", color="default", disabled=True
-    )
-
-    ui_refs["voice_status_input"] = voice_status_input
-    ui_refs["voice_status_hint"] = voice_status_hint
-    ui_refs["set_channel_status_btn"] = set_channel_status_btn
-    ui_refs["clear_channel_status_btn"] = clear_channel_status_btn
-
-    # Voice Controls Card
-    controls_card = col2.create_card(height="auto", gap=3, disallow_shrink=True)
-    controls_card.create_ui_element(UI.Text, content="Voice Controls", size="lg", weight="bold")
-
-    mute_toggle = controls_card.create_ui_element(UI.Toggle, label="Microphone Mute", checked=False)
-    deafen_toggle = controls_card.create_ui_element(UI.Toggle, label="Audio Deafen", checked=False)
-    stream_toggle = controls_card.create_ui_element(UI.Toggle, label="Screen Share (Stream)", checked=False)
-    camera_toggle = controls_card.create_ui_element(UI.Toggle, label="Video Camera", checked=False)
-
-    ui_refs["mute_toggle"] = mute_toggle
-    ui_refs["deafen_toggle"] = deafen_toggle
-    ui_refs["stream_toggle"] = stream_toggle
-    ui_refs["camera_toggle"] = camera_toggle
-
-    # Place automation and command settings on one row.
-    automation_settings_row = col2.create_container(type="columns", width="full", height="auto", gap=4)
-
-    # Automation & Timers Card
-    # Full width gives both cards the same flex basis. CUI can measure a hidden
-    # auto-width pager as a few pixels after a browser refresh.
-    automation_card = automation_settings_row.create_card(
-        width="full", height="auto", vertical_align="start", gap=3
-    )
-    automation_pager = CardPager(automation_card, max_height=220)
-    automation_pager_page = automation_pager.create_page()
-
-    automation_page = automation_pager_page.create_group(type="rows", gap=3, full_width=True)
-    automation_page.create_ui_element(UI.Text, content="Automation & Protection", size="lg", weight="bold")
-    reconnect_toggle = automation_page.create_ui_element(UI.Toggle, label="Auto-Reconnect on Drop", checked=False)
-    alt_reconnect_toggle = automation_page.create_ui_element(UI.Toggle, label="Alt Auto-Reconnect", checked=True)
-    lock_channel_toggle = automation_page.create_ui_element(UI.Toggle, label="Lock Channel (Anti-Move)", checked=False)
-    leave_alone_toggle = automation_page.create_ui_element(UI.Toggle, label="Leave When Alone in VC", checked=False)
-
-    follow_timer_page = automation_pager_page.create_group(type="rows", gap=3, full_width=True)
-    follow_timer_page.create_ui_element(UI.Text, content="Follow & Timers", size="lg", weight="bold")
-    follow_toggle = follow_timer_page.create_ui_element(UI.Toggle, label="Auto-Follow User", checked=False)
-    follow_target_input = follow_timer_page.create_ui_element(
-        UI.Input, label="Target User ID", placeholder="Enter Discord User ID...", full_width=True
-    )
-
-    pending_timer_minutes = timer_minutes(load_data().get("settings", {}).get("auto_disconnect_minutes"))
-
-    def handle_timer_slider(value):
-        nonlocal pending_timer_minutes
-        try:
-            pending_timer_minutes = max(0, min(120, int(float(value))))
-        except (TypeError, ValueError):
-            pending_timer_minutes = 0
-
-    timer_group = follow_timer_page.create_group(type="columns", gap=2)
-    timer_slider = timer_group.create_ui_element(
-        UI.Slider,
-        label="Disconnect timer",
-        min_val=0,
-        max_val=120,
-        value=pending_timer_minutes,
-        on_change=handle_timer_slider
-    )
-    apply_timer_btn = timer_group.create_ui_element(UI.Button, label="Save timer", variant="solid", color="primary")
-
-    watch_sniper_page = automation_pager_page.create_group(type="rows", gap=2, full_width=True)
-    watch_sniper_page.create_ui_element(UI.Text, content="Watchlist & Sniper", size="lg", weight="bold")
-    watch_user_input = watch_sniper_page.create_ui_element(
-        UI.Input, label="Watchlist User ID", placeholder="Discord User ID to track...", full_width=True
-    )
-    watch_btn_group = watch_sniper_page.create_group(type="columns", gap=2)
-    watch_add_btn = watch_btn_group.create_ui_element(UI.Button, label="Watch", variant="solid", color="primary")
-    watch_remove_btn = watch_btn_group.create_ui_element(UI.Button, label="Unwatch", variant="bordered", color="default")
-    watch_join_btn = watch_btn_group.create_ui_element(UI.Button, label="Join Sighted", variant="bordered", color="success", disabled=True)
-    snipe_btn = watch_btn_group.create_ui_element(UI.Button, label="Snipe VC", variant="bordered", color="danger")
-    watch_sniper_status = watch_sniper_page.create_ui_element(
-        UI.Text, content="Watching 0 users · Sniper: Off", size="sm"
-    )
-    automation_pager.build()
-
-    ui_refs["reconnect_toggle"] = reconnect_toggle
-    ui_refs["alt_reconnect_toggle"] = alt_reconnect_toggle
-    ui_refs["lock_channel_toggle"] = lock_channel_toggle
-    ui_refs["leave_alone_toggle"] = leave_alone_toggle
-    ui_refs["follow_toggle"] = follow_toggle
-    ui_refs["follow_target_input"] = follow_target_input
-    ui_refs["timer_slider"] = timer_slider
-    ui_refs["watch_user_input"] = watch_user_input
-    ui_refs["watch_join_btn"] = watch_join_btn
-    ui_refs["snipe_btn"] = snipe_btn
-    ui_refs["watch_sniper_status"] = watch_sniper_status
-
-    # Command & Presets Card
-    command_settings = get_slash_response_settings()
-    command_settings_card = automation_settings_row.create_card(
-        width="full", height="auto", vertical_align="start", gap=3
-    )
-    command_pager = CardPager(command_settings_card, max_height=220)
-    command_pager_page = command_pager.create_page()
-
-    command_page = command_pager_page.create_group(type="rows", gap=3, full_width=True)
-    command_page.create_ui_element(
-        UI.Text, content="Command & Alert Settings", size="lg", weight="bold"
-    )
-    command_ephemeral_toggle = command_page.create_ui_element(
-        UI.Toggle,
-        label="Ephemeral Responses",
-        checked=command_settings["ephemeral"],
-    )
-    command_theme_toggle = command_page.create_ui_element(
-        UI.Toggle,
-        label="Nighty V2 Theme",
-        checked=command_settings["use_theme"],
-    )
-    command_detailed_toggle = command_page.create_ui_element(
-        UI.Toggle,
-        label="Detailed Status",
-        checked=command_settings["detailed_status"],
-    )
-    activity_alerts_toggle = command_page.create_ui_element(
-        UI.Toggle,
-        label="Voice Activity Alerts",
-        checked=False,
-    )
-
-    presets_page = command_pager_page.create_group(type="rows", gap=2, full_width=True)
-    presets_page.create_ui_element(
-        UI.Text, content="Quick Voice Presets", size="lg", weight="bold"
-    )
-    preset_select = presets_page.create_ui_element(
-        UI.Select,
-        label="Saved Preset",
-        items=[{"id": "none", "title": "No presets saved"}],
-        selected_items=["none"],
-        mode="single",
-        full_width=True,
-    )
-    preset_name_input = presets_page.create_ui_element(
-        UI.Input,
-        label="New Preset Name",
-        placeholder="e.g. AFK Farm",
-        full_width=True,
-    )
-    preset_btn_group = presets_page.create_group(type="columns", gap=2)
-    preset_load_btn = preset_btn_group.create_ui_element(UI.Button, label="Load", variant="solid", color="primary")
-    preset_save_btn = preset_btn_group.create_ui_element(UI.Button, label="Save Current", variant="bordered", color="default")
-    preset_delete_btn = preset_btn_group.create_ui_element(UI.Button, label="Delete", variant="bordered", color="danger")
-    command_pager.build()
-
-    ui_refs["command_ephemeral_toggle"] = command_ephemeral_toggle
-    ui_refs["command_theme_toggle"] = command_theme_toggle
-    ui_refs["command_detailed_toggle"] = command_detailed_toggle
-    ui_refs["activity_alerts_toggle"] = activity_alerts_toggle
-    ui_refs["preset_select"] = preset_select
-    ui_refs["preset_name_input"] = preset_name_input
-    ui_refs["preset_load_btn"] = preset_load_btn
-    ui_refs["preset_save_btn"] = preset_save_btn
-    ui_refs["preset_delete_btn"] = preset_delete_btn
-
-    # 2. MULTI-TOKEN CONTAINER
-    multi_token_container = tab.create_container(type="rows", width="full", height="auto", gap=4)
-    multi_token_setup_row = multi_token_container.create_container(
-        type="columns", width="full", height="auto", gap=4
-    )
-
-    token_card = multi_token_setup_row.create_card(width="full", height="auto", gap=3)
-    token_pager = CardPager(token_card, max_height=320)
-    token_pager_page = token_pager.create_page()
-    token_add_page = token_pager_page.create_group(type="rows", gap=3, full_width=True)
-    token_add_page.create_ui_element(UI.Text, content="Multi-Token Accounts", size="lg", weight="bold")
-    token_add_page.create_ui_element(UI.Text, content="Connect secondary user accounts", size="sm")
-
-    token_form_id = f"vc-token-account-form-{id(token_add_page)}"
-    token_add_page.create_ui_element(
-        UI.TokenAccountForm,
-        form_id=token_form_id,
-        on_add=lambda payload: (safe_create_task(handle_add_token(payload)), None)[1],
-    )
-
-    token_bulk_page = token_pager_page.create_group(type="rows", gap=3, full_width=True)
-    token_bulk_page.create_ui_element(UI.Text, content="Bulk Account Controls", size="lg", weight="bold")
-    token_bulk_page.create_ui_element(
-        UI.Text,
-        content="Join saved destinations and apply one voice state to every managed account.",
-        size="sm",
-    )
     bulk_voice_state = {
-        "mute": bool(is_muted),
-        "deaf": bool(is_deafened),
-        "stream": bool(is_streaming),
-        "video": bool(is_camera_on),
+        "mute": False,
+        "deaf": False,
+        "stream": False,
+        "video": False,
     }
-    bulk_mute_toggle = token_bulk_page.create_ui_element(UI.Toggle, label="Microphone Mute", checked=is_muted)
-    bulk_deafen_toggle = token_bulk_page.create_ui_element(UI.Toggle, label="Audio Deafen", checked=is_deafened)
-    bulk_stream_toggle = token_bulk_page.create_ui_element(UI.Toggle, label="Screen Share (Stream)", checked=is_streaming)
-    bulk_camera_toggle = token_bulk_page.create_ui_element(UI.Toggle, label="Video Camera", checked=is_camera_on)
-    token_bulk_actions = token_bulk_page.create_group(type="columns", gap=2)
-    conn_all_btn = token_bulk_actions.create_ui_element(UI.Button, label="Join All", variant="solid", color="success")
-    apply_all_controls_btn = token_bulk_actions.create_ui_element(
-        UI.Button, label="Apply Controls", variant="solid", color="primary"
-    )
-    check_all_tokens_btn = token_bulk_actions.create_ui_element(
-        UI.Button, label="Check All", variant="bordered", color="default"
-    )
-    disc_all_btn = token_bulk_actions.create_ui_element(UI.Button, label="Leave All", variant="solid", color="danger")
+    dest_hint_text = ""
 
-    token_import_page = token_pager_page.create_group(type="rows", gap=2, full_width=True)
-    token_import_page.create_ui_element(UI.Text, content="Bulk Token Import", size="lg", weight="bold")
-    token_import_page.create_ui_element(
-        UI.Text,
-        content="Paste one token per line (or Label:token). Validated before saving.",
-        size="sm",
-    )
-    bulk_import_form_id = f"vc-bulk-import-form-{id(token_import_page)}"
-    token_import_page.create_ui_element(
-        UI.BulkTokenImportForm,
-        form_id=bulk_import_form_id,
-        on_import=lambda payload: (safe_create_task(handle_bulk_import_tokens(payload)), None)[1],
-    )
-    token_pager.build()
+    # Shared transparent Shadow-DOM CSS matched to Nighty's native HeroUI controls.
+    BASE_CSS = r"""
+:host {
+  --primary: #006FEE;
+  --primary-hover: #005bc4;
+  --primary-soft: rgba(0, 111, 238, 0.14);
+  --danger: #9f2438;
+  --danger-hover: #b82b42;
+  --danger-soft: rgba(159, 36, 56, 0.22);
+  --success: #16a34a;
+  --success-hover: #15803d;
+  --success-text: #4ade80;
+  --warn: #d97706;
+  --warn-text: #fbbf24;
+  --text: var(--nk-text, #ECEDEE);
+  --muted: #A1A1AA;
+  --dim: #71717A;
+  --line: rgba(255, 255, 255, 0.08);
+  --line-strong: rgba(255, 255, 255, 0.14);
+  --field-bg: rgba(255, 255, 255, 0.025);
+  --surface-subtle: rgba(255, 255, 255, 0.032);
+  --pop-bg: var(--nk-card-bg, #10141d);
+  --pop-border: var(--nk-card-border, rgba(255, 255, 255, 0.12));
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  display: block;
+  width: 100%;
+  min-width: 0;
+  overflow-x: hidden;
+  color: var(--text);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 13px;
+  line-height: 1.45;
+  box-sizing: border-box;
+}
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+button, input, textarea { font: inherit; color: inherit; -webkit-tap-highlight-color: transparent; }
+button, .sw-row, .dd-trigger, .prow { touch-action: manipulation; }
 
+.stack { display: flex; flex-direction: column; gap: 11px; width: 100%; min-width: 0; }
+.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.row.nowrap { flex-wrap: nowrap; }
+.row.stack-sm { flex-wrap: nowrap; }
+.between { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 
-    destination_card = multi_token_setup_row.create_card(
-        width="full", height="auto", gap=3
-    )
-    destination_card.create_ui_element(
-        UI.Text, content="Account Destination", size="lg", weight="bold"
-    )
-    destination_card.create_ui_element(
-        UI.Text,
-        content="Choose a server and voice channel for one managed account.",
-        size="sm",
-    )
-    saved_account_items = []
-    for saved_item in load_tokens().get("tokens", []):
-        if isinstance(saved_item, dict) and saved_item.get("id"):
-            saved_account_items.append({
-                "id": str(saved_item["id"]),
-                "title": str(saved_item.get("label") or saved_item.get("name") or "Managed account"),
-            })
-    if not saved_account_items:
-        saved_account_items = [{"id": "none", "title": "Add an account first"}]
+.card-h { font-size: 15px; font-weight: 700; letter-spacing: -0.01em; margin: 0; display: flex; align-items: center; gap: 8px; }
+.count-pill { font-size: 11.5px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
+.sub { font-size: 12px; color: var(--muted); }
+.dim { font-size: 11.5px; color: var(--dim); }
 
-    destination_account_select = destination_card.create_ui_element(
-        UI.Select,
-        label="Managed Account",
-        items=saved_account_items,
-        selected_items=["none"] if saved_account_items[0]["id"] == "none" else [],
-        mode="single",
-        full_width=True,
-    )
-    destination_server_select = destination_card.create_ui_element(
-        UI.Select,
-        label="Server",
-        items=[{"id": "none", "title": "Select an account first"}],
-        selected_items=["none"],
-        mode="single",
-        full_width=True,
-        disabled=True,
-    )
-    destination_channel_select = destination_card.create_ui_element(
-        UI.Select,
-        label="Voice Channel",
-        items=[{"id": "none", "title": "Select a server first"}],
-        selected_items=["none"],
-        mode="single",
-        full_width=True,
-        disabled=True,
-    )
-    destination_actions = destination_card.create_group(type="columns", gap=2)
-    destination_join_button = destination_actions.create_ui_element(
-        UI.Button, label="Join Channel", variant="solid", color="primary", disabled=True
-    )
-    destination_refresh_button = destination_actions.create_ui_element(
-        UI.Button, label="Refresh", variant="bordered", color="default", disabled=True
-    )
-    destination_hint = destination_card.create_ui_element(
-        UI.Text,
-        content="Each account keeps its own destination and reconnects there after recoverable network drops.",
-        size="sm",
-    )
+.field { display: flex; flex-direction: column; gap: 5px; width: 100%; min-width: 0; }
+.lbl { font-size: 12px; font-weight: 500; color: var(--muted); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.inp, .txt {
+  width: 100%; min-height: 36px; padding: 0 11px; border-radius: 9px;
+  background: var(--field-bg); border: 1px solid var(--line-strong); color: var(--text);
+  font-size: 13px; outline: none;
+  transition: border-color 150ms var(--ease-out), background 150ms var(--ease-out);
+}
+.inp::placeholder, .txt::placeholder { color: var(--dim); }
+.inp:hover:not(:disabled), .txt:hover:not(:disabled) { border-color: rgba(255, 255, 255, 0.24); }
+.inp:focus, .txt:focus { border-color: var(--primary); background: rgba(255, 255, 255, 0.04); }
+.inp:disabled, .txt:disabled { opacity: 0.45; cursor: not-allowed; }
+.txt { min-height: 98px; max-height: 118px; padding: 9px 11px; resize: none; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 
-    ui_refs["destination_account_select"] = destination_account_select
-    ui_refs["destination_server_select"] = destination_server_select
-    ui_refs["destination_channel_select"] = destination_channel_select
-    ui_refs["destination_join_button"] = destination_join_button
-    ui_refs["destination_refresh_button"] = destination_refresh_button
-    ui_refs["destination_hint"] = destination_hint
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 34px; padding: 0 13px; border-radius: 9px;
+  border: 1px solid var(--line-strong); background: transparent; color: var(--text);
+  font-size: 12.5px; font-weight: 600; cursor: pointer; white-space: nowrap;
+  transition: background 140ms var(--ease-out), border-color 140ms var(--ease-out), transform 120ms var(--ease-out), opacity 140ms var(--ease-out);
+}
+.btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.065); border-color: rgba(255, 255, 255, 0.24); }
+.btn:active:not(:disabled) { transform: scale(0.97); }
+.btn:disabled { opacity: 0.42; cursor: not-allowed; }
+.btn.primary { background: var(--primary); border-color: transparent; color: #fff; }
+.btn.primary:hover:not(:disabled) { background: var(--primary-hover); }
+.btn.danger { background: var(--danger); border-color: transparent; color: #fff; }
+.btn.danger:hover:not(:disabled) { background: var(--danger-hover); }
+.btn.danger-soft { background: var(--danger-soft); border-color: rgba(184, 43, 66, 0.42); color: #fca5a5; }
+.btn.danger-soft:hover:not(:disabled) { background: rgba(184, 43, 66, 0.34); }
+.btn.success { background: var(--success); border-color: transparent; color: #fff; }
+.btn.success:hover:not(:disabled) { background: var(--success-hover); }
+.btn.sm { min-height: 29px; padding: 0 10px; font-size: 12px; border-radius: 8px; }
 
-    tokens_table_card = multi_token_container.create_card(width="full", height="auto", gap=3)
-    tokens_table_card.create_ui_element(UI.Text, content="Managed Accounts", size="lg", weight="bold")
+/* Theme-Synced Custom Dropdown */
+.dd-trigger {
+  width: 100%; min-height: 36px; padding: 0 10px; border-radius: 9px;
+  background: var(--field-bg); border: 1px solid var(--line-strong); color: var(--text);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  cursor: pointer; text-align: left; font-size: 13px;
+  transition: border-color 150ms var(--ease-out), background 150ms var(--ease-out);
+}
+.dd-trigger:hover:not(:disabled) { border-color: rgba(255, 255, 255, 0.24); background: rgba(255, 255, 255, 0.04); }
+.dd-trigger.open { border-color: var(--primary); }
+.dd-trigger:disabled { opacity: 0.45; cursor: not-allowed; }
+.dd-val { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 auto; }
+.dd-val-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dd-val-txt.ph { color: var(--dim); }
+.dd-chev { width: 14px; height: 14px; flex: 0 0 auto; opacity: 0.65; transition: transform 160ms var(--ease-out); }
+.dd-trigger.open .dd-chev { transform: rotate(180deg); opacity: 1; }
+.dd-ico {
+  width: 20px; height: 20px; border-radius: 6px; object-fit: cover; flex: 0 0 auto;
+  background: rgba(255, 255, 255, 0.08); display: inline-flex; align-items: center; justify-content: center;
+  font-size: 10px; font-weight: 700; color: var(--text);
+}
+.dd-ico.round { border-radius: 50%; }
+.dd-dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; }
 
-    managed_accounts_pager_id = f"vc-managed-accounts-pager-{id(tokens_table_card)}"
-    managed_accounts_pager = tokens_table_card.create_ui_element(
-        UI.ManagedAccountsPager,
-        pager_id=managed_accounts_pager_id,
-        on_action=lambda payload: handle_token_action(payload)
-    )
-    ui_refs["managed_accounts_pager"] = managed_accounts_pager
+@keyframes ddIn {
+  from { opacity: 0.92; transform: translateY(-3px); }
+  to { opacity: 1; transform: none; }
+}
+.dd-panel {
+  position: fixed; inset: auto; margin: 0; padding: 0; z-index: 2147482500; min-width: 180px; max-width: calc(100vw - 16px); border-radius: 10px;
+  background: var(--pop-bg); border: 1px solid var(--pop-border); color: var(--text);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.62); backdrop-filter: blur(12px);
+  display: flex; flex-direction: column; overflow: hidden;
+  animation: ddIn 130ms var(--ease-out);
+}
+.dd-search-wrap { padding: 7px 7px 6px; border-bottom: 1px solid var(--line); }
+.dd-search {
+  width: 100%; height: 30px; padding: 0 9px; border-radius: 7px;
+  background: rgba(255, 255, 255, 0.04); border: 1px solid var(--line-strong);
+  color: var(--text); font-size: 12px; outline: none;
+}
+.dd-search:focus { border-color: var(--primary); }
+.dd-list { max-height: 230px; overflow-y: auto; padding: 5px; display: flex; flex-direction: column; gap: 2px; }
+.dd-list::-webkit-scrollbar { width: 6px; }
+.dd-list::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.14); border-radius: 99px; }
+.dd-opt {
+  width: 100%; border: 0; background: transparent; color: var(--text); border-radius: 7px;
+  padding: 7px 8px; display: flex; align-items: center; gap: 8px; text-align: left;
+  font-size: 12.5px; cursor: pointer; transition: background 110ms var(--ease-out);
+}
+.dd-opt:hover, .dd-opt.hi { background: rgba(255, 255, 255, 0.075); }
+.dd-opt.sel { background: var(--primary-soft); color: #fff; font-weight: 600; }
+.dd-opt-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; }
+.dd-opt-meta { font-size: 11px; color: var(--dim); flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.dd-empty { padding: 14px 10px; text-align: center; font-size: 12px; color: var(--dim); }
+
+/* Native Nighty HeroUI Switch */
+.sw-row {
+  display: flex; align-items: center; gap: 11px; padding: 5px 0;
+  cursor: pointer; user-select: none; min-width: 0;
+  transition: opacity 140ms var(--ease-out);
+}
+.sw-row.disabled { opacity: 0.45; cursor: not-allowed; }
+.sw-track {
+  width: 42px; height: 24px; border-radius: 999px; background: #3f3f46;
+  position: relative; flex: 0 0 auto; transition: background 170ms var(--ease-out);
+}
+.sw-track::after {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px;
+  border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,0.35);
+  transition: transform 170ms var(--ease-out);
+}
+.sw-track.on { background: var(--primary); }
+.sw-track.on::after { transform: translateX(18px); }
+.sw-lbl { font-size: 13px; color: var(--text); font-weight: 450; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sw-row:hover:not(.disabled) .sw-lbl { color: #fff; }
+
+/* Clean Underline Tabs */
+.tabs { display: flex; align-items: center; gap: 18px; border-bottom: 1px solid var(--line); overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+.tabs::-webkit-scrollbar { display: none; }
+.tab-btn {
+  padding: 5px 0 8px; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px;
+  background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 600; flex: 0 0 auto;
+  cursor: pointer; white-space: nowrap; transition: color 140ms var(--ease-out), border-color 140ms var(--ease-out);
+}
+.tab-btn:hover { color: var(--text); }
+.tab-btn.active { color: var(--text); border-bottom-color: var(--primary); }
+
+/* Pager */
+.pager {
+  display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px;
+  border-radius: 8px; background: var(--surface-subtle); border: 1px solid var(--line);
+  font-size: 11.5px; font-family: ui-monospace, SFMono-Regular, monospace; color: var(--muted);
+}
+.pager button {
+  width: 24px; height: 24px; border: 0; border-radius: 6px; background: transparent;
+  color: var(--text); cursor: pointer; display: grid; place-items: center; font-size: 13px;
+}
+.pager button:hover:not(:disabled) { background: rgba(255,255,255,0.09); }
+.pager button:disabled { opacity: 0.35; cursor: not-allowed; }
+
+@media (max-width: 640px) {
+  .inp, .txt, .dd-search { font-size: 16px !important; }
+  .btn { min-height: 38px; }
+  .btn.sm { min-height: 34px; }
+  .dd-trigger { min-height: 40px; }
+  .dd-list { max-height: min(50vh, 240px); }
+  .row.stack-sm { flex-wrap: wrap; }
+  .row.stack-sm > * { flex: 1 1 100% !important; width: 100% !important; }
+  .tabs { gap: 14px; }
+}
+@media (hover: none) {
+  .btn:hover:not(:disabled) { background: transparent; border-color: var(--line-strong); }
+  .btn.primary:hover:not(:disabled) { background: var(--primary); border-color: transparent; }
+  .btn.danger:hover:not(:disabled) { background: var(--danger); border-color: transparent; }
+  .btn.danger-soft:hover:not(:disabled) { background: var(--danger-soft); border-color: rgba(184, 43, 66, 0.42); }
+  .btn.success:hover:not(:disabled) { background: var(--success); border-color: transparent; }
+}
+"""
+
+    SHARED_JS_HELPERS = r"""
+const fmtDur = sec => {
+  sec = Math.max(0, Math.floor(Number(sec) || 0));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  if (h > 0) return `${h}h ${m}m ${s}s`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+};
+const copyText = (text, btn, doneLbl) => {
+  if (!text) return;
+  const ok = () => {
+    if (!btn) return;
+    const prev = btn.textContent;
+    btn.textContent = doneLbl || 'Copied';
+    setTimeout(() => { btn.textContent = prev; }, 1100);
+  };
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(String(text)).then(ok).catch(() => window.prompt('Copy:', String(text)));
+  } else {
+    window.prompt('Copy:', String(text));
+  }
+};
+
+const makeIconEl = (item, round) => {
+  if (item.dot) {
+    const d = document.createElement('span');
+    d.className = 'dd-dot';
+    d.style.background = item.dot;
+    return d;
+  }
+  if (item.icon_url) {
+    const img = document.createElement('img');
+    img.className = 'dd-ico' + (round ? ' round' : '');
+    img.src = item.icon_url;
+    img.alt = '';
+    return img;
+  }
+  if (item.show_fallback_icon) {
+    const fb = document.createElement('span');
+    fb.className = 'dd-ico' + (round ? ' round' : '');
+    fb.textContent = (item.title || '?').trim().charAt(0).toUpperCase() || '?';
+    return fb;
+  }
+  return null;
+};
+
+const createDropdown = (mountEl, opts) => {
+  const cfg = Object.assign({ placeholder: 'Select...', searchable: false, roundIcon: false, onChange: null }, opts || {});
+  let items = [], value = '', disabled = false, panel = null, hiIdx = -1;
+
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'dd-trigger';
+  const valWrap = document.createElement('span');
+  valWrap.className = 'dd-val';
+  const chev = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  chev.setAttribute('viewBox', '0 0 20 20');
+  chev.setAttribute('fill', 'currentColor');
+  chev.classList.add('dd-chev');
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('fill-rule', 'evenodd');
+  path.setAttribute('d', 'M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z');
+  path.setAttribute('clip-rule', 'evenodd');
+  chev.appendChild(path);
+  btn.append(valWrap, chev);
+  mountEl.innerHTML = '';
+  mountEl.appendChild(btn);
+
+  const renderTrigger = () => {
+    btn.disabled = disabled;
+    valWrap.innerHTML = '';
+    const cur = items.find(i => String(i.id) === String(value));
+    if (cur && String(cur.id) !== '') {
+      const ico = makeIconEl(cur, cfg.roundIcon);
+      if (ico) valWrap.appendChild(ico);
+      const t = document.createElement('span');
+      t.className = 'dd-val-txt';
+      t.textContent = cur.title;
+      valWrap.appendChild(t);
+    } else {
+      const t = document.createElement('span');
+      t.className = 'dd-val-txt ph';
+      t.textContent = (cur && cur.title) || cfg.placeholder;
+      valWrap.appendChild(t);
+    }
+  };
+
+  const close = () => {
+    if (!panel) return;
+    panel.remove();
+    panel = null;
+    hiIdx = -1;
+    btn.classList.remove('open');
+  };
+
+  if (window.NK && window.NK.closers) window.NK.closers.add(close);
+  let lastW = window.innerWidth;
+  const onDocClick = () => close();
+  const onKey = e => { if (e.key === 'Escape') close(); };
+  const onScroll = e => { if (panel && ((e.composedPath && e.composedPath().includes(panel)) || (e.target && panel.contains(e.target)))) return; close(); };
+  const onResize = () => {
+    const w = window.innerWidth;
+    if (w === lastW) return;
+    lastW = w;
+    close();
+  };
+  document.addEventListener('click', onDocClick);
+  window.addEventListener('keydown', onKey);
+  window.addEventListener('scroll', onScroll, true);
+  window.addEventListener('resize', onResize);
+  nk.cleanup(() => {
+    if (window.NK && window.NK.closers) window.NK.closers.delete(close);
+    document.removeEventListener('click', onDocClick);
+    window.removeEventListener('keydown', onKey);
+    window.removeEventListener('scroll', onScroll, true);
+    window.removeEventListener('resize', onResize);
+    close();
+  });
+
+  const open = () => {
+    if (disabled) return;
+    if (panel) { close(); return; }
+    if (window.NK && window.NK.closeAllMenus) window.NK.closeAllMenus(close);
+
+    panel = document.createElement('div');
+    panel.className = 'dd-panel';
+    panel.setAttribute('popover', 'manual');
+    panel.onclick = e => e.stopPropagation();
+
+    let query = '';
+    const listEl = document.createElement('div');
+    listEl.className = 'dd-list';
+
+    const drawOptions = () => {
+      listEl.innerHTML = '';
+      const q = query.trim().toLowerCase();
+      const filtered = q ? items.filter(i => (i.title || '').toLowerCase().includes(q) || String(i.id).includes(q)) : items;
+      if (!filtered.length) {
+        const emp = document.createElement('div');
+        emp.className = 'dd-empty';
+        emp.textContent = 'No matches';
+        listEl.appendChild(emp);
+        return;
+      }
+      filtered.forEach((item, idx) => {
+        const opt = document.createElement('button');
+        opt.type = 'button';
+        opt.className = 'dd-opt' + (String(item.id) === String(value) ? ' sel' : '') + (idx === hiIdx ? ' hi' : '');
+        const ico = makeIconEl(item, cfg.roundIcon);
+        if (ico) opt.appendChild(ico);
+        const txt = document.createElement('span');
+        txt.className = 'dd-opt-txt';
+        txt.textContent = item.title;
+        opt.appendChild(txt);
+        if (item.meta) {
+          const mt = document.createElement('span');
+          mt.className = 'dd-opt-meta';
+          mt.textContent = item.meta;
+          opt.appendChild(mt);
+        }
+        opt.onclick = () => {
+          const nextVal = String(item.id);
+          const changed = nextVal !== String(value);
+          value = nextVal;
+          renderTrigger();
+          close();
+          if (changed && typeof cfg.onChange === 'function') cfg.onChange(value);
+        };
+        listEl.appendChild(opt);
+      });
+    };
+
+    if (cfg.searchable) {
+      const sw = document.createElement('div');
+      sw.className = 'dd-search-wrap';
+      const si = document.createElement('input');
+      si.type = 'text';
+      si.className = 'dd-search';
+      si.placeholder = 'Search...';
+      si.oninput = e => { query = e.target.value || ''; hiIdx = -1; drawOptions(); };
+      si.onkeydown = e => {
+        const btns = listEl.querySelectorAll('.dd-opt');
+        if (e.key === 'ArrowDown' && btns.length) {
+          e.preventDefault(); hiIdx = (hiIdx + 1) % btns.length; drawOptions();
+          const cur = listEl.querySelectorAll('.dd-opt')[hiIdx]; if (cur) cur.scrollIntoView({ block: 'nearest' });
+        } else if (e.key === 'ArrowUp' && btns.length) {
+          e.preventDefault(); hiIdx = (hiIdx - 1 + btns.length) % btns.length; drawOptions();
+          const cur = listEl.querySelectorAll('.dd-opt')[hiIdx]; if (cur) cur.scrollIntoView({ block: 'nearest' });
+        } else if (e.key === 'Enter' && btns.length) {
+          e.preventDefault(); (btns[hiIdx >= 0 ? hiIdx : 0]).click();
+        }
+      };
+      sw.appendChild(si);
+      panel.appendChild(sw);
+      if (!window.matchMedia || !window.matchMedia('(hover: none)').matches) {
+        setTimeout(() => { try { si.focus(); } catch (e) {} }, 10);
+      }
+    }
+
+    drawOptions();
+    panel.appendChild(listEl);
+    nk.root.appendChild(panel);
+    try { if (panel.showPopover) panel.showPopover(); } catch (e) {}
+    btn.classList.add('open');
+
+    const r = btn.getBoundingClientRect();
+    panel.style.width = Math.max(r.width, 190) + 'px';
+    const pr = panel.getBoundingClientRect();
+    const flipUp = (window.innerHeight - r.bottom) < pr.height + 12 && r.top > pr.height + 12;
+    const top = flipUp ? Math.max(8, r.top - pr.height - 5) : Math.min(window.innerHeight - pr.height - 8, r.bottom + 5);
+    const left = Math.max(8, Math.min(window.innerWidth - pr.width - 8, r.left));
+    panel.style.top = Math.round(top) + 'px';
+    panel.style.left = Math.round(left) + 'px';
+  };
+
+  btn.onclick = e => { e.stopPropagation(); open(); };
+  renderTrigger();
+
+  return {
+    setItems(nextItems, nextVal) {
+      items = Array.isArray(nextItems) ? nextItems : [];
+      if (nextVal !== undefined) value = nextVal == null ? '' : String(nextVal);
+      renderTrigger();
+    },
+    setValue(nextVal) { value = nextVal == null ? '' : String(nextVal); renderTrigger(); },
+    getValue() { return value; },
+    setDisabled(d) { disabled = !!d; if (disabled) close(); renderTrigger(); },
+  };
+};
+"""
+
+    # ---- Card 1: Connection (locked width 364px on desktop, full width on mobile) ----
+    CONN_CSS = BASE_CSS + r"""
+:host { width: 364px; min-width: 364px; max-width: 364px; }
+.conn-wrap { min-height: 288px; width: 364px; max-width: 364px; justify-content: space-between; overflow-x: hidden; }
+@media (max-width: 1080px) {
+  :host, .conn-wrap { width: 316px; min-width: 316px; max-width: 316px; }
+}
+@media (max-width: 900px) {
+  :host, .conn-wrap { width: 100%; min-width: 0; max-width: 100%; min-height: auto; }
+}
+@media (max-width: 420px) {
+  .conn-wrap .row.nowrap { flex-wrap: wrap; }
+}
+"""
+    CONN_HTML = r"""
+<div class="stack conn-wrap">
+  <div class="between">
+    <h3 class="card-h">VC Manager <span class="count-pill" id="c-ver">v5.0.0</span></h3>
+    <button type="button" class="btn sm" id="c-ref">Refresh</button>
+  </div>
+  <div class="field">
+    <div class="lbl"><span>Select Server</span><span class="dim" id="c-scnt"></span></div>
+    <div id="c-srv-dd"></div>
+  </div>
+  <div class="field">
+    <div class="lbl"><span>Select Voice Channel</span><span class="dim" id="c-ccnt"></span></div>
+    <div id="c-ch-dd"></div>
+  </div>
+  <div class="field">
+    <span class="lbl">Channel ID or URL</span>
+    <input type="text" class="inp" id="c-dir" placeholder="Channel ID or discord.com/channels/..." />
+  </div>
+  <div class="row nowrap">
+    <button type="button" class="btn primary" id="c-join" style="flex:1 1 auto;">Join Voice</button>
+    <button type="button" class="btn" id="c-full" title="Join with Mute, Deafen, Stream, and Camera on">Load Full</button>
+    <button type="button" class="btn danger" id="c-leave" disabled>Disconnect</button>
+  </div>
+</div>
+"""
+    CONN_JS = SHARED_JS_HELPERS + r"""
+let S = null;
+const srvDD = createDropdown(nk.$('#c-srv-dd'), {
+  placeholder: 'Select a server',
+  searchable: true,
+  onChange: val => nk.call('select_server', val),
+});
+const chDD = createDropdown(nk.$('#c-ch-dd'), {
+  placeholder: 'Select a server first',
+  searchable: false,
+  onChange: val => nk.call('select_channel', val),
+});
+
+const apply = st => {
+  if (!st) return;
+  S = st;
+  nk.$('#c-ver').textContent = 'v' + (S.version || '5.0.0');
+  nk.$('#c-join').disabled = !!S.connected;
+  nk.$('#c-leave').disabled = !S.connected;
+
+  const srvs = Array.isArray(S.servers) ? S.servers : [];
+  nk.$('#c-scnt').textContent = `${srvs.length} servers`;
+  srvDD.setItems(srvs.map(g => ({ id: g.id, title: g.title, icon_url: g.icon_url || '', show_fallback_icon: true })), S.selected_server_id || '');
+
+  const chs = Array.isArray(S.channels) ? S.channels : [];
+  nk.$('#c-ccnt').textContent = S.selected_server_id ? `${chs.length} channels` : '';
+  chDD.setDisabled(!S.selected_server_id || !chs.length);
+  chDD.setItems(
+    chs.map(c => ({
+      id: c.id,
+      title: '#' + c.name,
+      meta: `${c.count}/${c.limit > 0 ? c.limit : '\u221e'}${c.limit > 0 && c.count >= c.limit ? ' FULL' : ''}`,
+    })),
+    S.selected_channel_id || ''
+  );
+};
+
+nk.$('#c-ref').onclick = () => nk.call('refresh_servers');
+nk.$('#c-dir').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); nk.$('#c-join').click(); } };
+nk.$('#c-join').onclick = () => nk.call('join_voice', { direct: nk.$('#c-dir').value, channel_id: chDD.getValue(), guild_id: srvDD.getValue() });
+nk.$('#c-full').onclick = () => nk.call('load_full', { direct: nk.$('#c-dir').value, channel_id: chDD.getValue(), guild_id: srvDD.getValue() });
+nk.$('#c-leave').onclick = () => nk.call('leave_voice');
+nk.on(m => { if (m && m.type === 'state') apply(m.data); });
+if (window.NK && NK.ensureState) NK.ensureState(nk.key, apply); else nk.call('get_state').then(s => { if (s) apply(s); });
+"""
+
+    # ---- Card 2: Channel Participants (locked width 364px on desktop, full width on mobile) ----
+    PARTS_CSS = BASE_CSS + r"""
+:host { width: 364px; min-width: 364px; max-width: 364px; }
+.parts-wrap { height: 312px; width: 364px; max-width: 364px; overflow: hidden; }
+@media (max-width: 1080px) {
+  :host, .parts-wrap { width: 316px; min-width: 316px; max-width: 316px; }
+}
+@media (max-width: 900px) {
+  :host, .parts-wrap { width: 100%; min-width: 0; max-width: 100%; height: auto; min-height: 220px; }
+}
+.plist {
+  display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; width: 100%; min-width: 0;
+  border-radius: 9px; background: var(--surface-subtle); border: 1px solid var(--line); overflow: hidden;
+}
+.prow {
+  position: relative; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  width: 100%; max-width: 100%; min-width: 0;
+  height: 55px; flex: 0 0 55px; padding: 0 11px; border-bottom: 1px solid var(--line); cursor: pointer;
+  overflow: hidden; transition: background 130ms var(--ease-out);
+}
+.prow:last-child { border-bottom: 0; }
+.prow:hover { background: rgba(255,255,255,0.045); }
+.puser { display: flex; align-items: center; gap: 9px; min-width: 0; flex: 1 1 0; overflow: hidden; }
+.pav { width: 32px; height: 32px; border-radius: 50%; object-fit: cover; background: rgba(255,255,255,0.06); flex: 0 0 auto; }
+.pmeta { display: flex; flex-direction: column; min-width: 0; flex: 1 1 0; overflow: hidden; }
+.pname { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pid { font-size: 10.5px; color: var(--dim); font-family: ui-monospace, SFMono-Regular, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pright { display: flex; align-items: center; flex: 0 0 auto; max-width: 146px; overflow: hidden; }
+.pstate { font-size: 11px; font-weight: 600; color: var(--muted); text-align: right; max-width: 146px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: opacity 120ms var(--ease-out); }
+.pstate.act { color: var(--success-text); }
+.pacts {
+  position: absolute; right: 10px; top: 50%; transform: translateY(-50%);
+  display: flex; align-items: center; gap: 5px;
+  padding: 4px 0 4px 16px;
+  background: linear-gradient(90deg, transparent 0%, var(--pop-bg) 24%);
+  opacity: 0; pointer-events: none; transition: opacity 120ms var(--ease-out);
+}
+.pact {
+  padding: 4px 8px; border-radius: 7px;
+  border: 1px solid var(--line-strong); background: var(--pop-bg);
+  font-size: 11px; font-weight: 600; cursor: pointer;
+}
+.prow:hover .pstate { opacity: 0; }
+.prow:hover .pacts { opacity: 1; pointer-events: auto; }
+.pact:hover { border-color: var(--primary); color: #60a5fa; }
+.pempty { display: flex; align-items: center; justify-content: center; flex: 1 1 auto; color: var(--dim); font-size: 12.5px; text-align: center; padding: 16px; }
+@media (hover: none) {
+  .prow:hover { background: transparent; }
+  .prow:hover .pstate { opacity: 1; }
+  .prow:hover .pacts { opacity: 0; pointer-events: none; }
+}
+"""
+    PARTS_HTML = r"""
+<div class="stack parts-wrap">
+  <div class="between">
+    <h3 class="card-h">Channel Participants <span class="count-pill" id="p-cnt">(0)</span></h3>
+    <div class="pager">
+      <button type="button" id="p-prev">&lsaquo;</button>
+      <span id="p-pg">1 / 1</span>
+      <button type="button" id="p-next">&rsaquo;</button>
+    </div>
+  </div>
+  <input type="text" class="inp" id="p-q" placeholder="Search participants..." style="min-height:32px;font-size:12px;" />
+  <div class="plist" id="p-rows"></div>
+</div>
+"""
+    PARTS_JS = r"""
+let S = null, page = 0, q = '';
+const shortFlag = f => ({ 'Server Mute': 'S-Mute', 'Server Deaf': 'S-Deaf', 'Camera': 'Cam' }[f] || f);
+const draw = () => {
+  const host = nk.$('#p-rows');
+  if (!host || !S) return;
+  const all = Array.isArray(S.participants) ? S.participants : [];
+  nk.$('#p-cnt').textContent = `(${all.length})`;
+  const t = q.trim().toLowerCase();
+  const list = t ? all.filter(p => (p.name || '').toLowerCase().includes(t) || (p.id || '').includes(t)) : all;
+  const per = 4, pages = Math.max(1, Math.ceil(list.length / per));
+  page = Math.min(Math.max(0, page), pages - 1);
+  nk.$('#p-pg').textContent = `${page + 1} / ${pages}`;
+  nk.$('#p-prev').disabled = page <= 0;
+  nk.$('#p-next').disabled = page >= pages - 1;
+  host.innerHTML = '';
+  if (!list.length) {
+    const e = document.createElement('div');
+    e.className = 'pempty';
+    e.textContent = S.connected ? (t ? 'No matches' : 'Channel is empty') : 'Join a channel to view participants';
+    host.appendChild(e);
+    return;
+  }
+  list.slice(page * per, (page + 1) * per).forEach(p => {
+    const row = document.createElement('div');
+    row.className = 'prow';
+    row.onclick = () => nk.call('open_profile', p.id);
+    const u = document.createElement('div'); u.className = 'puser';
+    const av = document.createElement('img'); av.className = 'pav'; av.src = p.avatar_url || 'https://cdn.discordapp.com/embed/avatars/0.png'; av.alt = '';
+    const m = document.createElement('div'); m.className = 'pmeta';
+    const nm = document.createElement('span'); nm.className = 'pname'; nm.textContent = p.name || 'User';
+    const id = document.createElement('span'); id.className = 'pid'; id.textContent = `ID: ${p.id}`;
+    m.append(nm, id); u.append(av, m);
+
+    const r = document.createElement('div'); r.className = 'pright';
+    const st = document.createElement('span');
+    const flags = Array.isArray(p.flags) ? p.flags : [];
+    st.className = 'pstate' + (!flags.length ? ' act' : '');
+    st.textContent = flags.length ? flags.map(shortFlag).join(' · ') : 'Active';
+    st.title = flags.length ? flags.join(' | ') : 'Active';
+    const acts = document.createElement('div'); acts.className = 'pacts';
+    const fb = document.createElement('button'); fb.type = 'button'; fb.className = 'pact'; fb.textContent = 'Follow';
+    fb.onclick = e => { e.stopPropagation(); nk.call('quick_follow', p.id); };
+    const wb = document.createElement('button'); wb.type = 'button'; wb.className = 'pact'; wb.textContent = 'Watch';
+    wb.onclick = e => { e.stopPropagation(); nk.call('watch_add', p.id); };
+    acts.append(fb, wb);
+    r.append(st, acts);
+    row.append(u, r);
+    host.appendChild(row);
+  });
+};
+nk.$('#p-q').oninput = e => { q = e.target.value || ''; page = 0; draw(); };
+nk.$('#p-prev').onclick = () => { page = Math.max(0, page - 1); draw(); };
+nk.$('#p-next').onclick = () => { page += 1; draw(); };
+nk.on(m => { if (m && m.type === 'state') { S = m.data; draw(); } });
+const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState) NK.ensureState(nk.key, init); else nk.call('get_state').then(init);
+"""
+
+    # ---- Card 3: Voice Status (locked width 256px on desktop, full width on mobile) ----
+    VSTATUS_CSS = BASE_CSS + r"""
+:host { width: 256px; min-width: 256px; max-width: 256px; }
+.vs-wrap { min-height: 204px; width: 256px; max-width: 256px; justify-content: space-between; overflow-x: hidden; }
+@media (max-width: 900px) {
+  :host, .vs-wrap { width: 100%; min-width: 0; max-width: 100%; min-height: auto; }
+  .kv strong { max-width: 100%; }
+}
+.st-state { display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 700; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--danger); flex: 0 0 auto; }
+.dot.live { background: var(--success-text); }
+.kv-list { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+.kv { display: flex; align-items: center; gap: 6px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.kv strong { color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 172px; }
+.cid-btn {
+  border: 0; background: transparent; padding: 0; color: var(--text); font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 11.5px; cursor: pointer; text-decoration: underline dotted rgba(255,255,255,0.28);
+}
+.cid-btn:hover { color: #60a5fa; }
+"""
+    VSTATUS_HTML = r"""
+<div class="stack vs-wrap">
+  <div class="stack" style="gap:8px;">
+    <h3 class="card-h">Voice Status</h3>
+    <div class="st-state"><span class="dot" id="vs-dot"></span><span id="vs-txt">Disconnected</span></div>
+    <div class="kv-list">
+      <div class="kv"><span>Server:</span><strong id="vs-srv">-</strong></div>
+      <div class="kv"><span>Channel:</span><strong id="vs-ch">-</strong></div>
+      <div class="kv"><span>ID:</span><button type="button" class="cid-btn" id="vs-id" title="Copy Channel ID">-</button></div>
+      <div class="kv"><span>Session:</span><strong id="vs-sess">0s</strong></div>
+      <div class="kv" id="vs-cd-row" hidden><span>Auto-Leave:</span><strong id="vs-cd" style="color:var(--warn-text);">--</strong></div>
+      <div class="kv"><span>Total Time:</span><strong id="vs-tot">0s</strong></div>
+    </div>
+  </div>
+  <div class="row nowrap">
+    <button type="button" class="btn sm" id="vs-info" style="flex:1 1 0;">Details</button>
+    <button type="button" class="btn sm" id="vs-logs" style="flex:1 1 0;">Logs</button>
+    <button type="button" class="btn sm" id="vs-an" style="flex:1 1 0;">Analytics</button>
+  </div>
+</div>
+"""
+    VSTATUS_JS = SHARED_JS_HELPERS + r"""
+let S = null;
+const tick = () => {
+  if (!S) return;
+  const now = Date.now() / 1000;
+  const sess = (S.connected && S.session_start_ts) ? Math.max(0, now - S.session_start_ts) : 0;
+  const tot = Math.max(0, Number(S.recorded_total_seconds) || 0) + sess;
+  nk.$('#vs-sess').textContent = fmtDur(sess);
+  nk.$('#vs-tot').textContent = fmtDur(tot);
+  const cdRow = nk.$('#vs-cd-row');
+  if (S.connected && S.disconnect_deadline_ts && S.disconnect_deadline_ts > now) {
+    cdRow.hidden = false; nk.$('#vs-cd').textContent = fmtDur(S.disconnect_deadline_ts - now);
+  } else {
+    cdRow.hidden = true;
+  }
+};
+const apply = st => {
+  if (!st) return;
+  S = st;
+  nk.$('#vs-dot').classList.toggle('live', !!S.connected);
+  nk.$('#vs-txt').textContent = S.connected ? 'Connected' : 'Disconnected';
+  nk.$('#vs-srv').textContent = S.connected ? (S.guild_name || '-') : '-';
+  nk.$('#vs-ch').textContent = S.connected ? ('#' + (S.channel_name || '-')) : '-';
+  nk.$('#vs-id').textContent = S.connected ? (S.channel_id || '-') : '-';
+  tick();
+};
+const tm = setInterval(tick, 1000);
+nk.cleanup(() => clearInterval(tm));
+nk.$('#vs-id').onclick = function() { if (S && S.connected && S.channel_id) copyText(S.channel_id, this, 'Copied'); };
+nk.$('#vs-info').onclick = () => nk.call('open_channel_info');
+nk.$('#vs-logs').onclick = () => nk.call('open_logs', '');
+nk.$('#vs-an').onclick = () => nk.call('open_analytics');
+nk.on(m => { if (m && m.type === 'state') apply(m.data); });
+if (window.NK && NK.ensureState) NK.ensureState(nk.key, apply); else nk.call('get_state').then(s => { if (s) apply(s); });
+"""
+
+    # ---- Card 4: Channel Status (locked height 204px on desktop, auto on mobile) ----
+    CSTATUS_CSS = BASE_CSS + r"""
+.cs-wrap { min-height: 204px; justify-content: space-between; }
+@media (max-width: 900px) { .cs-wrap { min-height: auto; } }
+"""
+    CSTATUS_HTML = r"""
+<div class="stack cs-wrap">
+  <div class="stack">
+    <div class="between">
+      <h3 class="card-h">Channel Status</h3>
+      <span class="dim" id="cs-perm"></span>
+    </div>
+    <div class="field">
+      <span class="lbl">Voice Channel Status</span>
+      <input type="text" class="inp" id="cs-in" placeholder="Join a channel to set status" disabled />
+    </div>
+  </div>
+  <div class="row">
+    <button type="button" class="btn primary" id="cs-set" disabled>Set Status</button>
+    <button type="button" class="btn" id="cs-clr" disabled>Clear</button>
+  </div>
+</div>
+"""
+    CSTATUS_JS = r"""
+let edited = false, lastCid = '';
+const apply = S => {
+  if (!S) return;
+  if ((S.channel_id || '') !== lastCid) { lastCid = S.channel_id || ''; edited = false; }
+  const ok = !!(S.connected && S.can_set_status);
+  const inp = nk.$('#cs-in');
+  inp.disabled = !ok;
+  nk.$('#cs-set').disabled = !ok;
+  nk.$('#cs-clr').disabled = !ok;
+  inp.placeholder = S.connected ? (ok ? 'Set channel status' : 'No status permission in this channel') : 'Join a channel to set status';
+  nk.$('#cs-perm').textContent = S.connected && !ok ? 'No permission' : '';
+  if (!edited && S.connected) inp.value = S.channel_status_value || '';
+  if (!S.connected) { inp.value = ''; edited = false; }
+};
+nk.$('#cs-in').oninput = () => { edited = true; };
+nk.$('#cs-in').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); nk.$('#cs-set').click(); } };
+nk.$('#cs-set').onclick = () => { edited = false; nk.call('set_channel_status', nk.$('#cs-in').value); };
+nk.$('#cs-clr').onclick = () => { edited = false; nk.call('clear_channel_status'); };
+nk.on(m => { if (m && m.type === 'state') apply(m.data); });
+if (window.NK && NK.ensureState) NK.ensureState(nk.key, apply); else nk.call('get_state').then(s => { if (s) apply(s); });
+"""
+
+    # ---- Card 5: Voice Controls (sleek 4-column control strip, locked height 106px) ----
+    CTRLS_CSS = BASE_CSS + r"""
+.ctrls-wrap { min-height: 106px; justify-content: space-between; }
+.ctrl-bar { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.ctrl-btn {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  height: 52px; padding: 0 12px; border-radius: 9px;
+  background: var(--surface-subtle); border: 1px solid var(--line-strong);
+  color: var(--text); cursor: pointer; text-align: left;
+  transition: background 140ms var(--ease-out), border-color 140ms var(--ease-out), transform 120ms var(--ease-out), opacity 140ms var(--ease-out);
+}
+.ctrl-btn:hover:not(:disabled) { background: rgba(255,255,255,0.06); border-color: rgba(255,255,255,0.22); }
+.ctrl-btn:active:not(:disabled) { transform: scale(0.98); }
+.ctrl-btn:disabled { opacity: 0.42; cursor: not-allowed; }
+.ctrl-btn.on { background: var(--primary-soft); border-color: rgba(0, 111, 238, 0.55); }
+.ctrl-left { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.ctrl-ico { width: 16px; height: 16px; flex: 0 0 auto; color: var(--muted); transition: color 140ms var(--ease-out); }
+.ctrl-btn.on .ctrl-ico { color: #60a5fa; }
+.ctrl-meta { display: flex; flex-direction: column; min-width: 0; }
+.ctrl-name { font-size: 12.5px; font-weight: 600; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ctrl-st { font-size: 11px; color: var(--dim); line-height: 1.2; margin-top: 2px; }
+.ctrl-btn.on .ctrl-st { color: #93c5fd; }
+.ctrl-ind { width: 7px; height: 7px; border-radius: 50%; background: rgba(255,255,255,0.16); flex: 0 0 auto; transition: background 140ms var(--ease-out); }
+.ctrl-btn.on .ctrl-ind { background: var(--primary); }
+@media (max-width: 1120px) { .ctrl-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); } .ctrls-wrap { height: auto; } }
+"""
+    CTRLS_HTML = r"""
+<div class="stack ctrls-wrap">
+  <h3 class="card-h">Voice Controls</h3>
+  <div class="ctrl-bar">
+    <button type="button" class="ctrl-btn" id="ct-mute" disabled>
+      <span class="ctrl-left">
+        <svg class="ctrl-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>
+        <span class="ctrl-meta"><span class="ctrl-name">Mute</span><span class="ctrl-st" id="cts-mute">Off</span></span>
+      </span>
+      <span class="ctrl-ind"></span>
+    </button>
+    <button type="button" class="ctrl-btn" id="ct-deaf" disabled>
+      <span class="ctrl-left">
+        <svg class="ctrl-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/></svg>
+        <span class="ctrl-meta"><span class="ctrl-name">Deafen</span><span class="ctrl-st" id="cts-deaf">Off</span></span>
+      </span>
+      <span class="ctrl-ind"></span>
+    </button>
+    <button type="button" class="ctrl-btn" id="ct-stream" disabled>
+      <span class="ctrl-left">
+        <svg class="ctrl-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg>
+        <span class="ctrl-meta"><span class="ctrl-name">Stream</span><span class="ctrl-st" id="cts-stream">Off</span></span>
+      </span>
+      <span class="ctrl-ind"></span>
+    </button>
+    <button type="button" class="ctrl-btn" id="ct-video" disabled>
+      <span class="ctrl-left">
+        <svg class="ctrl-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg>
+        <span class="ctrl-meta"><span class="ctrl-name">Camera</span><span class="ctrl-st" id="cts-video">Off</span></span>
+      </span>
+      <span class="ctrl-ind"></span>
+    </button>
+  </div>
+</div>
+"""
+    CTRLS_JS = r"""
+let S = null;
+const apply = st => {
+  if (!st) return;
+  S = st;
+  const c = S.controls || {};
+  ['mute', 'deaf', 'stream', 'video'].forEach(k => {
+    const btn = nk.$('#ct-' + k);
+    const active = !!(S.connected && c[k]);
+    btn.disabled = !S.connected;
+    btn.classList.toggle('on', active);
+    nk.$('#cts-' + k).textContent = active ? 'On' : 'Off';
+  });
+};
+['mute', 'deaf', 'stream', 'video'].forEach(k => {
+  nk.$('#ct-' + k).onclick = () => {
+    if (!S || !S.connected) return;
+    const btn = nk.$('#ct-' + k);
+    const nextOn = !btn.classList.contains('on');
+    btn.classList.toggle('on', nextOn);
+    nk.$('#cts-' + k).textContent = nextOn ? 'On' : 'Off';
+    nk.call('set_control', { key: k });
+  };
+});
+nk.on(m => { if (m && m.type === 'state') apply(m.data); });
+if (window.NK && NK.ensureState) NK.ensureState(nk.key, apply); else nk.call('get_state').then(s => { if (s) apply(s); });
+"""
+
+    # ---- Card 6: Automation & Settings (locked height 226px so right & left columns end evenly) ----
+    AUTO_CSS = BASE_CSS + r"""
+.auto-wrap { height: 226px; }
+.auto-pane { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.sw-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 18px; }
+.plist { display: flex; flex-direction: column; gap: 6px; max-height: 112px; overflow-y: auto; }
+.pitem { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 10px; border-radius: 9px; background: var(--surface-subtle); border: 1px solid var(--line); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; max-height: 52px; overflow-y: auto; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 999px; background: var(--surface-subtle); border: 1px solid var(--line-strong); font-size: 11.5px; font-family: ui-monospace, SFMono-Regular, monospace; }
+.chip button { border: 0; background: none; color: var(--muted); cursor: pointer; padding: 0 2px; font-size: 13px; line-height: 1; }
+.chip button:hover { color: #fca5a5; }
+@media (max-width: 900px) { .auto-wrap { height: auto; } }
+@media (max-width: 560px) { .sw-grid { grid-template-columns: 1fr; } }
+"""
+    AUTO_HTML = r"""
+<div class="stack auto-wrap">
+  <h3 class="card-h">Automation &amp; Settings</h3>
+  <div class="tabs" id="at-tabs">
+    <button type="button" class="tab-btn active" data-tab="prot">Protection</button>
+    <button type="button" class="tab-btn" data-tab="slash">Slash &amp; Alerts</button>
+    <button type="button" class="tab-btn" data-tab="follow">Follow &amp; Timer</button>
+    <button type="button" class="tab-btn" data-tab="presets">Presets</button>
+    <button type="button" class="tab-btn" data-tab="watch">Watch &amp; Snipe</button>
+  </div>
+
+  <div class="stack auto-pane" data-pane="prot">
+    <div class="sw-grid">
+      <div class="sw-row" data-auto="auto_reconnect"><span class="sw-track" id="asw-auto_reconnect"></span><span class="sw-lbl">Auto-Reconnect</span></div>
+      <div class="sw-row" data-auto="alt_auto_reconnect"><span class="sw-track" id="asw-alt_auto_reconnect"></span><span class="sw-lbl">Alt Auto-Reconnect</span></div>
+      <div class="sw-row" data-auto="lock_channel"><span class="sw-track" id="asw-lock_channel"></span><span class="sw-lbl">Lock Channel (Anti-Move)</span></div>
+      <div class="sw-row" data-auto="leave_when_alone"><span class="sw-track" id="asw-leave_when_alone"></span><span class="sw-lbl">Leave When Alone</span></div>
+    </div>
+  </div>
+
+  <div class="stack auto-pane" data-pane="slash" hidden>
+    <div class="sw-grid">
+      <div class="sw-row" data-auto="ephemeral"><span class="sw-track" id="asw-ephemeral"></span><span class="sw-lbl">Ephemeral Responses</span></div>
+      <div class="sw-row" data-auto="use_theme"><span class="sw-track" id="asw-use_theme"></span><span class="sw-lbl">Nighty V2 Theme</span></div>
+      <div class="sw-row" data-auto="detailed_status"><span class="sw-track" id="asw-detailed_status"></span><span class="sw-lbl">Detailed /vc status</span></div>
+      <div class="sw-row" data-auto="activity_alerts"><span class="sw-track" id="asw-activity_alerts"></span><span class="sw-lbl">Voice Activity Alerts</span></div>
+    </div>
+  </div>
+
+  <div class="stack auto-pane" data-pane="follow" hidden>
+    <div class="sw-row" data-auto="auto_follow"><span class="sw-track" id="asw-auto_follow"></span><span class="sw-lbl">Auto-Follow User</span></div>
+    <div class="row stack-sm">
+      <input type="text" class="inp" id="af-id" placeholder="Discord User ID" style="min-height:33px;flex:1 1 auto;" />
+      <button type="button" class="btn sm primary" id="af-save">Save Target</button>
+    </div>
+    <div class="field" style="padding-top:6px;border-top:1px solid var(--line);">
+      <div class="lbl"><span>Auto-Disconnect Timer</span><strong id="at-tlbl" style="color:var(--text);">Off</strong></div>
+      <div class="row nowrap">
+        <input type="range" min="0" max="120" value="0" id="at-rng" style="flex:1 1 auto;accent-color:#006FEE;cursor:pointer;" />
+        <button type="button" class="btn sm primary" id="at-tsave">Save Timer</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="stack auto-pane" data-pane="presets" hidden>
+    <div class="row stack-sm">
+      <input type="text" class="inp" id="ap-name" placeholder="Preset name" style="min-height:33px;flex:1 1 auto;" />
+      <button type="button" class="btn sm primary" id="ap-save">Save Current</button>
+    </div>
+    <div class="plist" id="ap-list"></div>
+  </div>
+
+  <div class="stack auto-pane" data-pane="watch" hidden>
+    <div class="row stack-sm">
+      <input type="text" class="inp" id="aw-id" placeholder="Discord User ID" style="min-height:33px;flex:1 1 auto;" />
+      <button type="button" class="btn sm primary" id="aw-add">Watch</button>
+      <button type="button" class="btn sm success" id="aw-join" disabled>Join Sighted</button>
+    </div>
+    <div class="chips" id="aw-chips"></div>
+    <div class="between" style="padding-top:6px;border-top:1px solid var(--line);margin-top:auto;">
+      <div>
+        <div style="font-size:12px;font-weight:600;">Channel Capacity Sniper</div>
+        <div class="dim" id="aw-snipe-txt">Pick a full channel to arm Sniper.</div>
+      </div>
+      <button type="button" class="btn danger-soft sm" id="aw-snipe">Snipe Selected VC</button>
+    </div>
+    <div class="dim" id="aw-last">No sightings yet.</div>
+  </div>
+</div>
+"""
+    AUTO_JS = r"""
+const setSw = (id, on) => { const e = nk.$('#' + id); if (e) e.classList.toggle('on', !!on); };
+const apply = S => {
+  if (!S) return;
+  const a = S.automation || {}, sl = S.slash || {};
+  ['auto_reconnect', 'alt_auto_reconnect', 'lock_channel', 'leave_when_alone', 'activity_alerts', 'auto_follow'].forEach(k => setSw('asw-' + k, a[k]));
+  ['ephemeral', 'use_theme', 'detailed_status'].forEach(k => setSw('asw-' + k, sl[k]));
+  if (nk.root.activeElement !== nk.$('#af-id')) nk.$('#af-id').value = a.follow_target_id || '';
+  if (nk.root.activeElement !== nk.$('#at-rng')) {
+    nk.$('#at-rng').value = String(a.timer_minutes || 0);
+    nk.$('#at-tlbl').textContent = a.timer_minutes > 0 ? `${a.timer_minutes} min` : 'Off';
+  }
+  const pl = nk.$('#ap-list'); pl.innerHTML = '';
+  const prs = Array.isArray(S.presets) ? S.presets : [];
+  if (!prs.length) {
+    const d = document.createElement('div'); d.className = 'dim'; d.textContent = 'No presets saved.'; pl.appendChild(d);
+  } else {
+    prs.forEach(pr => {
+      const it = document.createElement('div'); it.className = 'pitem';
+      const info = document.createElement('div');
+      const nm = document.createElement('div'); nm.style.cssText = 'font-weight:600;font-size:12.5px;'; nm.textContent = pr.name;
+      const fl = []; if (pr.muted) fl.push('Mute'); if (pr.deafened) fl.push('Deaf'); if (pr.streaming) fl.push('Stream'); if (pr.camera_on) fl.push('Cam');
+      const sb = document.createElement('div'); sb.className = 'dim'; sb.textContent = `#${pr.channel_name} · ${pr.guild_name} (${fl.length ? fl.join(', ') : 'Open mic'})`;
+      info.append(nm, sb);
+      const ac = document.createElement('div'); ac.className = 'row nowrap';
+      const lb = document.createElement('button'); lb.type = 'button'; lb.className = 'btn sm primary'; lb.textContent = 'Load'; lb.onclick = () => nk.call('preset_load', pr.name);
+      const db = document.createElement('button'); db.type = 'button'; db.className = 'btn sm danger-soft'; db.textContent = 'Delete'; db.onclick = () => nk.call('preset_delete', pr.name);
+      ac.append(lb, db); it.append(info, ac); pl.appendChild(it);
+    });
+  }
+  const w = S.watchlist || { ids: [], last_sighting: null };
+  const ch = nk.$('#aw-chips'); ch.innerHTML = '';
+  (w.ids || []).forEach(uid => {
+    const c = document.createElement('span'); c.className = 'chip'; c.textContent = uid + ' ';
+    const x = document.createElement('button'); x.type = 'button'; x.textContent = '\u00d7'; x.onclick = () => nk.call('watch_remove', uid);
+    c.appendChild(x); ch.appendChild(c);
+  });
+  nk.$('#aw-join').disabled = !w.last_sighting;
+  nk.$('#aw-last').textContent = w.last_sighting
+    ? `Last sighted: ${w.last_sighting.name} in #${w.last_sighting.channel_name} (${w.last_sighting.guild_name})`
+    : `Watching ${(w.ids || []).length} user(s).`;
+  const sn = S.sniper;
+  nk.$('#aw-snipe').textContent = sn ? 'Cancel Snipe' : 'Snipe Selected VC';
+  nk.$('#aw-snipe-txt').textContent = sn ? `Armed on #${sn.channel_name}. Joins when a slot opens.` : 'Pick a full channel to arm Sniper.';
+};
+nk.$$('#at-tabs .tab-btn').forEach(btn => {
+  btn.onclick = () => {
+    nk.$$('#at-tabs .tab-btn').forEach(b => b.classList.toggle('active', b === btn));
+    const t = btn.dataset.tab;
+    nk.$$('[data-pane]').forEach(p => { p.hidden = p.dataset.pane !== t; });
+  };
+});
+nk.$$('[data-auto]').forEach(r => {
+  r.onclick = () => {
+    const sw = nk.$('#asw-' + r.dataset.auto);
+    if (sw && r.dataset.auto !== 'auto_follow') sw.classList.toggle('on');
+    nk.call('set_auto', r.dataset.auto);
+  };
+});
+nk.$('#af-save').onclick = () => nk.call('set_follow_target', nk.$('#af-id').value);
+nk.$('#at-rng').oninput = e => { const v = Number(e.target.value) || 0; nk.$('#at-tlbl').textContent = v > 0 ? `${v} min` : 'Off'; };
+nk.$('#at-tsave').onclick = () => nk.call('save_timer', Number(nk.$('#at-rng').value) || 0);
+nk.$('#ap-save').onclick = () => nk.call('preset_save', nk.$('#ap-name').value).then(ok => { if (ok) nk.$('#ap-name').value = ''; });
+nk.$('#ap-name').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); nk.$('#ap-save').click(); } };
+nk.$('#aw-add').onclick = () => nk.call('watch_add', nk.$('#aw-id').value).then(ok => { if (ok) nk.$('#aw-id').value = ''; });
+nk.$('#aw-join').onclick = () => nk.call('watch_join');
+nk.$('#aw-snipe').onclick = () => nk.call('snipe_toggle', {});
+nk.on(m => { if (m && m.type === 'state') apply(m.data); });
+if (window.NK && NK.ensureState) NK.ensureState(nk.key, apply); else nk.call('get_state').then(s => { if (s) apply(s); });
+"""
+
+    # ---- Card 7: Multi-Token Accounts (locked height 268px on desktop, auto on mobile) ----
+    TOK_ADD_CSS = BASE_CSS + r"""
+.ta-wrap { min-height: 268px; }
+.ta-pane { flex: 1 1 auto; justify-content: space-between; }
+.sw-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; }
+@media (max-width: 900px) { .ta-wrap { min-height: auto; } }
+@media (max-width: 560px) { .sw-grid { grid-template-columns: 1fr; } }
+"""
+    TOK_ADD_HTML = r"""
+<div class="stack ta-wrap">
+  <h3 class="card-h">Multi-Token Accounts</h3>
+  <div class="tabs" id="ta-tabs">
+    <button type="button" class="tab-btn active" data-ttab="add">Add Account</button>
+    <button type="button" class="tab-btn" data-ttab="import">Bulk Import</button>
+    <button type="button" class="tab-btn" data-ttab="bulk">Bulk Controls</button>
+  </div>
+
+  <div class="stack ta-pane" data-tpane="add">
+    <div class="stack">
+      <div class="field">
+        <span class="lbl">Discord User Token</span>
+        <div class="row nowrap">
+          <input type="password" class="inp" id="ta-tok" autocomplete="new-password" spellcheck="false" placeholder="Paste user token" />
+          <button type="button" class="btn" id="ta-eye">Show</button>
+        </div>
+      </div>
+      <div class="row stack-sm">
+        <div class="field" style="flex:1 1 auto;">
+          <span class="lbl">Label</span>
+          <input type="text" class="inp" id="ta-lbl" placeholder="Optional label" />
+        </div>
+        <div class="field" style="width:136px;flex:0 0 auto;">
+          <span class="lbl">Platform</span>
+          <div id="ta-plat-dd"></div>
+        </div>
+      </div>
+    </div>
+    <div class="between">
+      <span class="dim" id="ta-msg"></span>
+      <button type="button" class="btn primary" id="ta-sub">Add Account</button>
+    </div>
+  </div>
+
+  <div class="stack ta-pane" data-tpane="import" hidden>
+    <textarea class="txt" id="ta-lines" spellcheck="false" placeholder="One per line: token or Label:token"></textarea>
+    <div class="between">
+      <span class="dim" id="ta-bmsg"></span>
+      <button type="button" class="btn primary" id="ta-imp">Import Tokens</button>
+    </div>
+  </div>
+
+  <div class="stack ta-pane" data-tpane="bulk" hidden>
+    <div class="stack" style="gap:6px;">
+      <div class="sw-grid">
+        <div class="sw-row" data-bctrl="mute"><span class="sw-track" id="bsw-mute"></span><span class="sw-lbl">Microphone Mute</span></div>
+        <div class="sw-row" data-bctrl="deaf"><span class="sw-track" id="bsw-deaf"></span><span class="sw-lbl">Audio Deafen</span></div>
+        <div class="sw-row" data-bctrl="stream"><span class="sw-track" id="bsw-stream"></span><span class="sw-lbl">Screen Share</span></div>
+        <div class="sw-row" data-bctrl="video"><span class="sw-track" id="bsw-video"></span><span class="sw-lbl">Video Camera</span></div>
+      </div>
+      <div class="sw-row" id="ta-mirror" style="padding-top:8px;border-top:1px solid var(--line);">
+        <span class="sw-track" id="ta-mirror-sw"></span>
+        <span class="sw-lbl">Mirror Primary Voice Controls to Alts</span>
+      </div>
+    </div>
+    <div class="row">
+      <button type="button" class="btn success sm" id="ba-join">Join All</button>
+      <button type="button" class="btn primary sm" id="ba-apply">Apply Controls</button>
+      <button type="button" class="btn sm" id="ba-chk">Check All</button>
+      <button type="button" class="btn sm" id="ba-rec">Reconnect All</button>
+      <button type="button" class="btn danger sm" id="ba-leave">Leave All</button>
+    </div>
+  </div>
+</div>
+"""
+    TOK_ADD_JS = SHARED_JS_HELPERS + r"""
+const platDD = createDropdown(nk.$('#ta-plat-dd'), { placeholder: 'Desktop' });
+platDD.setItems([{ id: 'desktop', title: 'Desktop' }, { id: 'web', title: 'Web' }, { id: 'mobile', title: 'Mobile' }], 'desktop');
+
+const apply = S => {
+  if (!S) return;
+  const b = S.bulk || {}, c = S.controls || {};
+  ['mute', 'deaf', 'stream', 'video'].forEach(k => nk.$('#bsw-' + k).classList.toggle('on', !!b[k]));
+  nk.$('#ta-mirror-sw').classList.toggle('on', !!c.mirror);
+};
+nk.$$('#ta-tabs .tab-btn').forEach(btn => {
+  btn.onclick = () => {
+    nk.$$('#ta-tabs .tab-btn').forEach(b => b.classList.toggle('active', b === btn));
+    const t = btn.dataset.ttab;
+    nk.$$('[data-tpane]').forEach(p => { p.hidden = p.dataset.tpane !== t; });
+  };
+});
+nk.$('#ta-eye').onclick = function() {
+  const i = nk.$('#ta-tok'); i.type = i.type === 'password' ? 'text' : 'password';
+  this.textContent = i.type === 'password' ? 'Show' : 'Hide';
+};
+const doAdd = () => {
+  const b = nk.$('#ta-sub'); if (b.disabled) return;
+  b.disabled = true; b.textContent = 'Verifying...';
+  nk.$('#ta-msg').textContent = 'Checking token...'; nk.$('#ta-msg').style.color = '';
+  nk.call('add_token', { token: nk.$('#ta-tok').value, name: nk.$('#ta-lbl').value, platform: platDD.getValue() || 'desktop' });
+};
+nk.$('#ta-sub').onclick = doAdd;
+nk.$('#ta-tok').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); doAdd(); } };
+nk.$('#ta-lbl').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); doAdd(); } };
+nk.$('#ta-imp').onclick = () => {
+  const b = nk.$('#ta-imp'); if (b.disabled) return;
+  b.disabled = true; b.textContent = 'Importing...';
+  nk.$('#ta-bmsg').textContent = 'Checking tokens...'; nk.$('#ta-bmsg').style.color = '';
+  nk.call('bulk_import', nk.$('#ta-lines').value);
+};
+nk.$$('[data-bctrl]').forEach(r => { r.onclick = () => nk.call('bulk_control', r.dataset.bctrl); });
+nk.$('#ta-mirror').onclick = () => {
+  nk.$('#ta-mirror-sw').classList.toggle('on');
+  nk.call('set_control', { key: 'mirror' });
+};
+nk.$('#ba-join').onclick = () => nk.call('bulk_action', 'join_all');
+nk.$('#ba-apply').onclick = () => nk.call('bulk_action', 'apply_controls');
+nk.$('#ba-chk').onclick = () => nk.call('bulk_action', 'check_all');
+nk.$('#ba-rec').onclick = () => nk.call('bulk_action', 'reconnect_all');
+nk.$('#ba-leave').onclick = () => nk.call('bulk_action', 'leave_all');
+nk.on(m => {
+  if (!m) return;
+  if (m.type === 'state') apply(m.data);
+  else if (m.type === 'tok_form') {
+    const el = nk.$('#ta-msg'); el.textContent = m.message || ''; el.style.color = m.error ? '#fca5a5' : '#4ade80';
+    if (m.clear) { nk.$('#ta-tok').value = ''; nk.$('#ta-tok').type = 'password'; nk.$('#ta-eye').textContent = 'Show'; nk.$('#ta-lbl').value = ''; }
+    nk.$('#ta-sub').disabled = false; nk.$('#ta-sub').textContent = 'Add Account';
+  } else if (m.type === 'bulk_form') {
+    const el = nk.$('#ta-bmsg'); el.textContent = m.message || ''; el.style.color = m.error ? '#fca5a5' : '#4ade80';
+    if (m.clear) nk.$('#ta-lines').value = '';
+    nk.$('#ta-imp').disabled = false; nk.$('#ta-imp').textContent = 'Import Tokens';
+  }
+});
+if (window.NK && NK.ensureState) NK.ensureState(nk.key, apply); else nk.call('get_state').then(s => { if (s) apply(s); });
+"""
+
+    # ---- Card 8: Account Destination (locked height 268px on desktop, auto on mobile) ----
+    TOK_DEST_CSS = BASE_CSS + r"""
+.td-wrap { min-height: 268px; justify-content: space-between; }
+@media (max-width: 900px) { .td-wrap { min-height: auto; } }
+"""
+    TOK_DEST_HTML = r"""
+<div class="stack td-wrap">
+  <div class="stack">
+    <div class="between">
+      <h3 class="card-h">Account Destination</h3>
+      <button type="button" class="btn sm" id="td-ref">Refresh</button>
+    </div>
+    <div class="field">
+      <span class="lbl">Managed Account</span>
+      <div id="td-acct-dd"></div>
+    </div>
+    <div class="row stack-sm">
+      <div class="field"><span class="lbl">Server</span><div id="td-srv-dd"></div></div>
+      <div class="field"><span class="lbl">Voice Channel</span><div id="td-ch-dd"></div></div>
+    </div>
+    <div class="row stack-sm">
+      <div class="field"><span class="lbl">Presence</span><div id="td-pres-dd"></div></div>
+      <div class="field"><span class="lbl">Client Platform</span><div id="td-plat-dd"></div></div>
+    </div>
+  </div>
+  <div class="between">
+    <span class="dim" id="td-hint"></span>
+    <button type="button" class="btn primary" id="td-join" disabled>Join Channel</button>
+  </div>
+</div>
+"""
+    TOK_DEST_JS = SHARED_JS_HELPERS + r"""
+const acctDD = createDropdown(nk.$('#td-acct-dd'), {
+  placeholder: 'Select an account',
+  roundIcon: true,
+  onChange: val => nk.call('dest_select_account', val),
+});
+const srvDD = createDropdown(nk.$('#td-srv-dd'), {
+  placeholder: 'Select an account first',
+  searchable: true,
+  onChange: val => nk.call('dest_select_server', val),
+});
+const chDD = createDropdown(nk.$('#td-ch-dd'), {
+  placeholder: 'Select a server first',
+  onChange: val => nk.call('dest_select_channel', val),
+});
+const presDD = createDropdown(nk.$('#td-pres-dd'), {
+  placeholder: 'Online',
+  onChange: val => nk.call('dest_set_presence', val),
+});
+const platDD = createDropdown(nk.$('#td-plat-dd'), {
+  placeholder: 'Desktop',
+  onChange: val => nk.call('dest_set_platform', val),
+});
+const PRES_ITEMS = [
+  { id: 'online', title: 'Online', dot: '#22c55e' },
+  { id: 'idle', title: 'Idle', dot: '#f59e0b' },
+  { id: 'dnd', title: 'Do Not Disturb', dot: '#ef4444' },
+  { id: 'invisible', title: 'Invisible', dot: '#71717a' },
+];
+const PLAT_ITEMS = [
+  { id: 'desktop', title: 'Desktop' },
+  { id: 'web', title: 'Web' },
+  { id: 'mobile', title: 'Mobile' },
+];
+presDD.setItems(PRES_ITEMS, 'online');
+platDD.setItems(PLAT_ITEMS, 'desktop');
+
+const apply = S => {
+  if (!S) return;
+  const d = S.dest || {};
+  const accts = (Array.isArray(S.accounts) ? S.accounts : []).filter(a => a.removable !== false);
+  acctDD.setDisabled(!accts.length);
+  acctDD.setItems(accts.map(a => ({ id: a.id, title: a.name, meta: a.status, icon_url: a.avatar_url || '', show_fallback_icon: true })), d.account_id || '');
+
+  const has = !!d.account_id;
+  srvDD.setDisabled(!has);
+  presDD.setDisabled(!has);
+  platDD.setDisabled(!has);
+  srvDD.setItems((d.servers || []).map(g => ({ id: g.id, title: g.title, icon_url: g.icon_url || '', show_fallback_icon: true })), d.guild_id || '');
+
+  chDD.setDisabled(!d.guild_id || !(d.channels || []).length);
+  chDD.setItems((d.channels || []).map(c => ({ id: c.id, title: '#' + c.name })), d.channel_id || '');
+
+  nk.$('#td-join').disabled = !(d.account_id && d.guild_id && d.channel_id);
+  nk.$('#td-hint').textContent = d.hint || '';
+  const sel = accts.find(x => x.id === d.account_id);
+  if (sel) { presDD.setValue(sel.presence_status || 'online'); platDD.setValue(sel.platform || 'desktop'); }
+};
+nk.$('#td-ref').onclick = () => nk.call('dest_refresh');
+nk.$('#td-join').onclick = () => nk.call('dest_join');
+nk.on(m => { if (m && m.type === 'state') apply(m.data); });
+if (window.NK && NK.ensureState) NK.ensureState(nk.key, apply); else nk.call('get_state').then(s => { if (s) apply(s); });
+"""
+
+    # ---- Card 9: Managed Accounts Table ----
+    TOK_TBL_CSS = BASE_CSS + r"""
+.tbl { display: flex; flex-direction: column; border-radius: 9px; background: var(--surface-subtle); border: 1px solid var(--line); overflow: hidden; }
+.thead, .trow {
+  display: grid;
+  grid-template-columns: minmax(160px, 1.25fr) minmax(130px, 1fr) minmax(125px, 0.95fr) minmax(205px, 1.15fr) 186px;
+  gap: 10px; align-items: center; padding: 10px 13px;
+}
+.thead { background: rgba(255,255,255,0.03); font-size: 11px; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--line); }
+.trow { border-bottom: 1px solid var(--line); min-height: 58px; }
+.trow:last-child { border-bottom: 0; }
+.auser { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.aav { width: 32px; height: 32px; border-radius: 50%; object-fit: cover; background: rgba(255,255,255,0.07); flex: 0 0 auto; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 12px; }
+.ameta { display: flex; flex-direction: column; min-width: 0; }
+.aname { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asub { font-size: 11px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ast { font-size: 12.5px; font-weight: 600; }
+.ast.ok { color: var(--success-text); }
+.ast.pend { color: var(--warn-text); }
+.ast.err { color: #fca5a5; }
+.aerr { font-size: 11px; color: #fca5a5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.cbtns { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.cbtn {
+  padding: 5px 8px; border-radius: 7px; border: 1px solid var(--line-strong);
+  background: transparent; font-size: 11.5px; font-weight: 600; cursor: pointer;
+  transition: background 140ms var(--ease-out), border-color 140ms var(--ease-out), transform 120ms var(--ease-out);
+}
+.cbtn:hover:not(:disabled) { background: rgba(255,255,255,0.07); }
+.cbtn:active:not(:disabled) { transform: scale(0.96); }
+.cbtn.on { background: var(--primary-soft); border-color: rgba(0,111,238,0.55); color: #60a5fa; }
+.cbtn:disabled { opacity: 0.38; cursor: not-allowed; }
+.empty { padding: 26px; text-align: center; color: var(--dim); font-size: 12.5px; }
+
+.menu {
+  position: fixed; inset: auto; margin: 0; z-index: 2147482500; min-width: 185px; max-width: calc(100vw - 16px); max-height: calc(100vh - 24px); overflow-y: auto; padding: 5px; border-radius: 10px;
+  background: var(--pop-bg); border: 1px solid var(--pop-border); color: var(--text);
+  box-shadow: 0 14px 36px rgba(0,0,0,0.65); backdrop-filter: blur(12px);
+  display: flex; flex-direction: column; gap: 2px;
+  animation: ddIn 130ms var(--ease-out);
+}
+.msep { height: 1px; background: var(--line); margin: 3px 4px; }
+.mlbl { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--dim); padding: 4px 9px 2px; }
+.mitem {
+  width: 100%; border: 0; background: transparent; color: var(--text); border-radius: 7px;
+  padding: 6px 9px; text-align: left; font-size: 12px; font-weight: 500; cursor: pointer;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.mitem:hover { background: rgba(255,255,255,0.08); }
+.mitem.danger { color: #fca5a5; }
+@media (max-width: 960px) {
+  .thead { display: none; }
+  .trow { grid-template-columns: 1fr; gap: 8px; padding: 12px; }
+}
+@media (max-width: 640px) {
+  #tt-q { width: 100% !important; }
+  .cbtn { padding: 7px 10px; font-size: 12px; }
+}
+"""
+    TOK_TBL_HTML = r"""
+<div class="stack">
+  <div class="between">
+    <h3 class="card-h">Managed Accounts <span class="count-pill" id="tt-cnt">0 / 0 connected</span></h3>
+    <div class="row">
+      <input type="text" class="inp" id="tt-q" placeholder="Filter accounts..." style="width:190px;min-height:30px;font-size:12px;" />
+      <div class="pager">
+        <button type="button" id="tt-prev">&lsaquo;</button>
+        <span id="tt-pg">1 / 1</span>
+        <button type="button" id="tt-next">&rsaquo;</button>
+      </div>
+    </div>
+  </div>
+  <div class="tbl">
+    <div class="thead">
+      <span>Account</span><span>Destination</span><span>Gateway &amp; Ping</span><span>Voice Controls</span><span>Actions</span>
+    </div>
+    <div id="tt-rows"></div>
+  </div>
+</div>
+"""
+    TOK_TBL_JS = SHARED_JS_HELPERS + r"""
+let S = null, page = 0, q = '', menuEl = null;
+const closeMenu = () => { if (menuEl) { menuEl.remove(); menuEl = null; } };
+if (window.NK && window.NK.closers) window.NK.closers.add(closeMenu);
+const onEsc = e => { if (e.key === 'Escape') closeMenu(); };
+const onScroll = e => { if (menuEl && ((e.composedPath && e.composedPath().includes(menuEl)) || (e.target && menuEl.contains(e.target)))) return; closeMenu(); };
+document.addEventListener('click', closeMenu);
+window.addEventListener('keydown', onEsc);
+window.addEventListener('scroll', onScroll, true);
+window.addEventListener('resize', closeMenu);
+nk.cleanup(() => {
+  if (window.NK && window.NK.closers) window.NK.closers.delete(closeMenu);
+  document.removeEventListener('click', closeMenu);
+  window.removeEventListener('keydown', onEsc);
+  window.removeEventListener('scroll', onScroll, true);
+  window.removeEventListener('resize', closeMenu);
+  closeMenu();
+});
+
+const openMenu = (acct, anchor) => {
+  closeMenu();
+  if (window.NK && window.NK.closeAllMenus) window.NK.closeAllMenus(closeMenu);
+  const m = document.createElement('div'); m.className = 'menu';
+  m.setAttribute('popover', 'manual');
+  m.onclick = e => e.stopPropagation();
+  const item = (lbl, payload, cls, badge) => {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'mitem' + (cls ? ' ' + cls : '');
+    const l = document.createElement('span'); l.textContent = lbl; b.appendChild(l);
+    if (badge) { const r = document.createElement('span'); r.style.cssText = 'font-size:10.5px;opacity:0.7;'; r.textContent = badge; b.appendChild(r); }
+    b.onclick = e => { e.stopPropagation(); closeMenu(); nk.call('token_action', Object.assign({ id: acct.id }, payload)); };
+    m.appendChild(b);
+  };
+  const sep = () => { const d = document.createElement('div'); d.className = 'msep'; m.appendChild(d); };
+  const lbl = t => { const d = document.createElement('div'); d.className = 'mlbl'; d.textContent = t; m.appendChild(d); };
+
+  item('Reconnect Gateway', { action: 'reconnect' });
+  item('Auto-Reconnect', { action: 'cycle_reconn' }, '', acct.auto_reconnect_override === null ? 'Global' : (acct.auto_reconnect_override ? 'On' : 'Off'));
+  item('Channel Lock', { action: 'toggle_lock' }, '', acct.lock_channel ? 'On' : 'Off');
+  sep(); lbl('Presence');
+  [['online', 'Online'], ['idle', 'Idle'], ['dnd', 'DND'], ['invisible', 'Invisible']].forEach(([v, t]) => item(t, { action: 'presence', value: v }, '', acct.presence_status === v ? 'Active' : ''));
+  sep(); lbl('Platform');
+  [['desktop', 'Desktop'], ['web', 'Web'], ['mobile', 'Mobile']].forEach(([v, t]) => item(t, { action: 'platform', value: v }, '', acct.platform === v ? 'Active' : ''));
+  sep();
+  item('Copy Token', { action: 'copy_token' });
+  item('Remove Account', { action: 'remove' }, 'danger');
+
+  nk.root.appendChild(m); menuEl = m;
+  try { if (m.showPopover) m.showPopover(); } catch (e) {}
+  const r = anchor.getBoundingClientRect(), mr = m.getBoundingClientRect();
+  const up = (window.innerHeight - r.bottom) < mr.height + 12 && r.top > mr.height + 12;
+  m.style.top = Math.round(up ? Math.max(8, r.top - mr.height - 6) : Math.min(window.innerHeight - mr.height - 8, r.bottom + 6)) + 'px';
+  m.style.left = Math.round(Math.max(8, Math.min(window.innerWidth - mr.width - 8, r.right - mr.width))) + 'px';
+};
+
+const draw = () => {
+  const host = nk.$('#tt-rows'); if (!host || !S) return;
+  const all = Array.isArray(S.accounts) ? S.accounts : [];
+  nk.$('#tt-cnt').textContent = `${all.filter(a => a.connected).length} / ${all.length} connected`;
+  const t = q.trim().toLowerCase();
+  const list = t ? all.filter(a => (a.name || '').toLowerCase().includes(t) || (a.account_id || '').includes(t) || (a.server || '').toLowerCase().includes(t)) : all;
+  const per = 5, pages = Math.max(1, Math.ceil(list.length / per));
+  page = Math.min(Math.max(0, page), pages - 1);
+  nk.$('#tt-pg').textContent = `${page + 1} / ${pages}`;
+  nk.$('#tt-prev').disabled = page <= 0; nk.$('#tt-next').disabled = page >= pages - 1;
+  host.innerHTML = '';
+  if (!list.length) {
+    const e = document.createElement('div'); e.className = 'empty'; e.textContent = all.length ? 'No matching accounts' : 'No managed accounts.'; host.appendChild(e); return;
+  }
+  const now = Date.now() / 1000;
+  list.slice(page * per, (page + 1) * per).forEach(a => {
+    const row = document.createElement('div'); row.className = 'trow';
+    const c1 = document.createElement('div'); c1.className = 'auser';
+    if (a.avatar_url) { const img = document.createElement('img'); img.className = 'aav'; img.src = a.avatar_url; img.alt = ''; c1.appendChild(img); }
+    else { const fb = document.createElement('div'); fb.className = 'aav'; fb.textContent = (a.name || 'A').charAt(0).toUpperCase(); c1.appendChild(fb); }
+    const m1 = document.createElement('div'); m1.className = 'ameta';
+    const n1 = document.createElement('span'); n1.className = 'aname'; n1.textContent = a.name || 'Account';
+    const s1 = document.createElement('span'); s1.className = 'asub'; s1.textContent = `${a.account_id} · ${a.platform || 'desktop'} · ${a.presence_status || 'online'}`;
+    m1.append(n1, s1); c1.appendChild(m1);
+
+    const c2 = document.createElement('div'); c2.className = 'ameta';
+    const ch = document.createElement('span'); ch.className = 'aname'; ch.style.fontSize = '12.5px'; ch.textContent = a.channel || '-';
+    const sv = document.createElement('span'); sv.className = 'asub'; sv.textContent = a.server || '-';
+    c2.append(ch, sv);
+
+    const c3 = document.createElement('div'); c3.className = 'ameta';
+    const sl = String(a.status || '').toLowerCase();
+    const st = document.createElement('span');
+    st.className = 'ast ' + (a.connected ? 'ok' : (sl.includes('reconn') || sl.includes('join') || sl.includes('start') ? 'pend' : (a.error ? 'err' : '')));
+    st.textContent = a.status || 'Idle';
+    const m3 = document.createElement('span'); m3.className = 'asub';
+    m3.dataset.up = a.session_start_ts ? String(a.session_start_ts) : '';
+    m3.dataset.pg = typeof a.ping_ms === 'number' ? String(a.ping_ms) : '';
+    const pts = []; if (typeof a.ping_ms === 'number') pts.push(`${a.ping_ms}ms`); if (a.connected && a.session_start_ts) pts.push(fmtDur(now - a.session_start_ts));
+    m3.textContent = pts.join(' · ') || 'Ready';
+    c3.append(st, m3);
+    if (a.error) { const er = document.createElement('span'); er.className = 'aerr'; er.title = a.error; er.textContent = a.error; c3.appendChild(er); }
+
+    const c4 = document.createElement('div'); c4.className = 'cbtns';
+    [['mute', 'Mute', a.muted], ['deaf', 'Deaf', a.deafened], ['stream', 'Stream', a.streaming], ['video', 'Cam', a.camera_on]].forEach(([k, l, on]) => {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'cbtn' + (on ? ' on' : ''); b.disabled = !a.connected; b.textContent = l;
+      b.onclick = () => nk.call('token_action', { id: a.id, action: k }); c4.appendChild(b);
+    });
+
+    const c5 = document.createElement('div'); c5.className = 'row nowrap';
+    const jb = document.createElement('button'); jb.type = 'button';
+    jb.className = 'btn sm ' + ((a.connected || a.pending) ? 'danger-soft' : 'primary');
+    jb.disabled = a.removable === false;
+    jb.textContent = (a.connected || a.pending) ? 'Leave' : 'Join';
+    jb.onclick = () => nk.call('token_action', { id: a.id, action: (a.connected || a.pending) ? 'leave' : 'join' });
+    const lb = document.createElement('button'); lb.type = 'button'; lb.className = 'btn sm'; lb.textContent = 'Logs';
+    lb.onclick = () => nk.call('open_logs', a.id);
+    const mb = document.createElement('button'); mb.type = 'button'; mb.className = 'btn sm'; mb.textContent = '\u22ee';
+    mb.disabled = a.removable === false; mb.onclick = e => { e.stopPropagation(); openMenu(a, mb); };
+    c5.append(jb, lb, mb);
+    row.append(c1, c2, c3, c4, c5); host.appendChild(row);
+  });
+};
+const tick = () => {
+  const now = Date.now() / 1000;
+  nk.$$('[data-up]').forEach(el => {
+    const s = Number(el.dataset.up); if (!s) return;
+    const pts = []; if (el.dataset.pg !== '') pts.push(`${el.dataset.pg}ms`); pts.push(fmtDur(now - s));
+    el.textContent = pts.join(' · ');
+  });
+};
+const tm = setInterval(tick, 1000);
+nk.cleanup(() => clearInterval(tm));
+nk.$('#tt-q').oninput = e => { q = e.target.value || ''; page = 0; draw(); };
+nk.$('#tt-prev').onclick = () => { page = Math.max(0, page - 1); draw(); };
+nk.$('#tt-next').onclick = () => { page += 1; draw(); };
+nk.on(m => {
+  if (!m) return;
+  if (m.type === 'state') { S = m.data; draw(); }
+  else if (m.type === 'copy') copyText(m.text, null);
+});
+const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState) NK.ensureState(nk.key, init); else nk.call('get_state').then(init);
+"""
 
     # ==================== UI UPDATE & LOGIC HANDLERS ====================
 
-    def profile_asset_url(asset, size=None):
-        if not asset:
-            return ""
-        candidate = asset
-        try:
-            if size and hasattr(candidate, "with_size"):
-                candidate = candidate.with_size(size)
-        except Exception:
-            pass
-        value = getattr(candidate, "url", candidate)
-        return str(value or "")
+    dest_servers_cache = []
+    dest_channels_cache = []
+    pending_timer_minutes = timer_minutes(load_data().get("settings", {}).get("auto_disconnect_minutes"))
+    ui_refs["ready"] = True
 
-    def profile_color(value, fallback="#5865f2"):
-        if value is None:
-            return fallback
-        raw = getattr(value, "value", value)
-        try:
-            return f"#{int(raw) & 0xFFFFFF:06x}"
-        except (TypeError, ValueError):
-            text = str(raw).strip()
-            if re.fullmatch(r"#[0-9a-fA-F]{6}", text):
-                return text
-        return fallback
-
-    def metadata_value(*metadata_items, attribute):
-        for metadata in metadata_items:
-            value = getattr(metadata, attribute, None) if metadata else None
-            if value not in (None, "", [], ()):
-                return value
-        return None
-
-    async def resolve_profile_effect_asset(effect_id):
-        """Resolve Discord's current profile-effect asset without hardcoding effect IDs."""
-        effect_id = str(effect_id or "").strip()
-        if not effect_id:
-            return ""
-        cache = runtime_state.setdefault("profile_effect_assets", {})
-        if effect_id in cache:
-            return cache[effect_id]
-
-        route_type = getattr(getattr(discord_api, "http", None), "Route", None)
-        http_client = getattr(bot, "http", None)
-        if route_type is None or http_client is None:
-            cache[effect_id] = ""
-            return ""
-
-        def matching_entry(node):
-            if isinstance(node, dict):
-                identifiers = {
-                    str(node.get(key) or "")
-                    for key in ("id", "effect_id", "sku_id", "skuId")
-                }
-                if effect_id in identifiers:
-                    return node
-                for value in node.values():
-                    found = matching_entry(value)
-                    if found is not None:
-                        return found
-            elif isinstance(node, list):
-                for value in node:
-                    found = matching_entry(value)
-                    if found is not None:
-                        return found
-            return None
-
-        def asset_urls(node, key_hint=""):
-            found = []
-            if isinstance(node, dict):
-                for key, value in node.items():
-                    found.extend(asset_urls(value, str(key)))
-            elif isinstance(node, list):
-                for value in node:
-                    found.extend(asset_urls(value, key_hint))
-            elif isinstance(node, str) and node.startswith("https://"):
-                host = urlparse(node).hostname or ""
-                if host == "discord.com" or host.endswith(".discord.com") or host.endswith(".discordapp.com"):
-                    priority = {
-                        "src": 0,
-                        "reducedmotionsrc": 1,
-                        "reduced_motion_src": 1,
-                        "thumbnailpreviewsrc": 2,
-                        "thumbnail_preview_src": 2,
-                        "thumbnail": 3,
-                    }.get(key_hint.replace("-", "").lower(), 9)
-                    found.append((priority, node))
-            return found
-
-        try:
-            payload = await http_client.request(route_type("GET", "/user-profile-effects"))
-            entry = matching_entry(payload)
-            urls = sorted(asset_urls(entry)) if entry is not None else []
-            asset = urls[0][1] if urls else ""
-        except Exception as error:
-            print(
-                f"[VC Manager] Could not load Discord profile effect {effect_id}: {type(error).__name__}: {error}",
-                type_="ERROR",
-            )
-            asset = ""
-        cache[effect_id] = asset
-        return asset
-
-    async def open_participant_profile(user_id):
-        cur = get_current_voice_channel()
-        if not cur:
-            tab.toast("Profile unavailable", "Connect through VC Manager first.", "INFO")
-            return
-        try:
-            user_id_int = int(str(user_id))
-        except (TypeError, ValueError):
-            tab.toast("Profile unavailable", "VC Manager could not identify that participant.", "ERROR")
-            return
-
-        guild = getattr(cur, "guild", None)
-        member = guild.get_member(user_id_int) if guild else None
-        if member is None:
-            member = next((item for item in getattr(cur, "members", []) if item.id == user_id_int), None)
-        if member is None:
-            tab.toast("Profile unavailable", "That participant is no longer in this voice channel.", "INFO")
-            update_participants_table()
-            return
-
-        voice_state = getattr(member, "voice", None)
-        state_names = []
-        if voice_state:
-            if getattr(voice_state, "self_mute", False) or getattr(voice_state, "mute", False):
-                state_names.append("Mute")
-            if getattr(voice_state, "self_deaf", False) or getattr(voice_state, "deaf", False):
-                state_names.append("Deaf")
-            if getattr(voice_state, "self_stream", False) or getattr(voice_state, "streaming", False):
-                state_names.append("Stream")
-            if getattr(voice_state, "self_video", False):
-                state_names.append("Camera")
-
-        full_profile = None
-        fetch_note = ""
-        profile_method = getattr(member, "profile", None)
-        if callable(profile_method):
-            try:
-                try:
-                    full_profile = await profile_method(
-                        with_mutual_guilds=True,
-                        with_mutual_friends_count=True,
-                        with_mutual_friends=False,
-                    )
-                except TypeError:
-                    full_profile = await profile_method()
-            except Exception as error:
-                fetch_note = "Discord did not return every profile detail. Cached account and server details are shown."
-                print(
-                    f"[VC Manager] Could not fetch participant profile {member.id}: {type(error).__name__}: {error}",
-                    type_="ERROR",
-                )
-        else:
-            fetch_note = "This Nighty build does not expose Discord's extended profile endpoint."
-
-        profile_source = full_profile or member
-        global_metadata = getattr(full_profile, "metadata", None) if full_profile else None
-        guild_metadata = getattr(full_profile, "guild_metadata", None) if full_profile else None
-        bio = metadata_value(guild_metadata, global_metadata, attribute="bio")
-        if not bio and full_profile:
-            bio = (
-                getattr(full_profile, "display_bio", None)
-                or getattr(full_profile, "guild_bio", None)
-                or getattr(full_profile, "bio", None)
-            )
-        pronouns = metadata_value(guild_metadata, global_metadata, attribute="pronouns")
-        if not pronouns and full_profile:
-            pronouns = getattr(full_profile, "pronouns", None)
-        banner = metadata_value(guild_metadata, global_metadata, attribute="banner")
-        if not banner and full_profile:
-            banner = getattr(full_profile, "display_banner", None) or getattr(full_profile, "banner", None)
-        effect_id = metadata_value(guild_metadata, global_metadata, attribute="effect_id")
-        if not effect_id and full_profile:
-            effect_id = getattr(full_profile, "effect_id", None) or getattr(full_profile, "profile_effect_id", None)
-        effect_url = await resolve_profile_effect_asset(effect_id)
-        accent = metadata_value(guild_metadata, global_metadata, attribute="accent_color")
-        if accent is None:
-            theme_colors = metadata_value(guild_metadata, global_metadata, attribute="theme_colors")
-            if isinstance(theme_colors, (list, tuple)) and theme_colors:
-                accent = theme_colors[0]
-        if accent is None:
-            accent = getattr(full_profile, "accent_color", None) if full_profile else getattr(member, "color", None)
-
-        avatar = getattr(profile_source, "display_avatar", None) or getattr(member, "display_avatar", None)
-        decoration = getattr(profile_source, "avatar_decoration", None) or getattr(member, "avatar_decoration", None)
-        primary_guild = getattr(profile_source, "primary_guild", None) or getattr(member, "primary_guild", None)
-        server_tag = ""
-        server_badge_url = ""
-        if primary_guild and getattr(primary_guild, "identity_enabled", True):
-            server_tag = str(getattr(primary_guild, "tag", "") or "")
-            server_badge_url = profile_asset_url(
-                getattr(primary_guild, "badge", None) or getattr(primary_guild, "badge_url", None),
-                64,
-            )
-
-        badges = []
-        for badge in list(getattr(full_profile, "badges", []) or []):
-            url = profile_asset_url(getattr(badge, "url", None))
-            if url:
-                badges.append({
-                    "url": url,
-                    "description": str(getattr(badge, "description", "Profile badge") or "Profile badge"),
-                })
-
-        roles = []
-        for role in reversed(list(getattr(member, "roles", []) or [])):
-            is_default = getattr(role, "is_default", False)
-            if (is_default() if callable(is_default) else bool(is_default)):
-                continue
-            name = str(getattr(role, "name", "") or "").strip()
-            if name:
-                roles.append(name)
-
-        connections = []
-        for connection in list(getattr(full_profile, "connections", []) or []):
-            connection_name = str(getattr(connection, "name", "") or "").strip()
-            connection_type = getattr(connection, "type", "")
-            connection_type = str(getattr(connection_type, "name", connection_type) or "").strip()
-            label = " · ".join(part for part in (connection_type.title(), connection_name) if part)
-            if label:
-                connections.append(label)
-
-        discriminator = str(getattr(profile_source, "discriminator", "0") or "0")
-        username = str(getattr(profile_source, "name", getattr(member, "name", "Unknown")))
-        username_line = f"@{username}" + (f"#{discriminator}" if discriminator != "0" else "")
-        shared_sessions = get_participant_session_history(member.id)
-        shared_total_seconds = 0.0
-        for item in shared_sessions:
-            if not isinstance(item, dict):
-                continue
-            try:
-                shared_total_seconds += max(0.0, float(item.get("duration_seconds", 0) or 0))
-            except (TypeError, ValueError):
-                continue
-        profile_data = {
-            "user_id": str(member.id),
-            "display_name": str(getattr(member, "display_name", getattr(profile_source, "display_name", username))),
-            "username": username,
-            "username_line": username_line,
-            "avatar_url": profile_asset_url(avatar, 256),
-            "decoration_url": profile_asset_url(decoration, 256),
-            "banner_url": profile_asset_url(banner, 1024),
-            "accent_color": profile_color(accent),
-            "profile_effect_id": str(effect_id or ""),
-            "profile_effect_url": effect_url,
-            "bio": str(bio or ""),
-            "pronouns": str(pronouns or ""),
-            "server_tag": server_tag,
-            "server_badge_url": server_badge_url,
-            "badges": badges,
-            "roles": roles[:40],
-            "connections": connections[:20],
-            "created_at": getattr(member, "created_at", None).isoformat() if getattr(member, "created_at", None) else "",
-            "joined_at": getattr(member, "joined_at", None).isoformat() if getattr(member, "joined_at", None) else "",
-            "mutual_guilds_count": len(getattr(full_profile, "mutual_guilds", []) or []) if full_profile else None,
-            "mutual_friends_count": getattr(full_profile, "mutual_friends_count", None) if full_profile else None,
-            "voice_state": " | ".join(state_names) if state_names else "Active",
-            "status_color": {
-                "online": "#23a55a",
-                "idle": "#f0b232",
-                "dnd": "#f23f43",
-                "do_not_disturb": "#f23f43",
-                "streaming": "#593695",
-            }.get(str(getattr(member, "status", "offline")).lower(), "#80848e"),
-            "shared_sessions": shared_sessions,
-            "shared_total_seconds": shared_total_seconds,
-            "fetch_note": fetch_note,
-        }
-        evaluate_js(
-            "document.querySelectorAll('[data-vc-participant-profile]').forEach(function(card) { "
-            "const wrapper = card.parentElement; if (wrapper && wrapper.remove) wrapper.remove(); });"
-        )
-        tab.participantprofilemodal(
-            profile_json=json.dumps(json.dumps(profile_data, ensure_ascii=False)),
-            onClose=lambda: None,
-            allow_outside_click=True,
+    def nk_safe_json(obj):
+        return (
+            json.dumps(obj, ensure_ascii=False)
+            .replace("<", "\\u003c")
+            .replace(">", "\\u003e")
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
         )
 
-    def handle_participant_profile(payload):
-        try:
-            action_data = json.loads(payload) if isinstance(payload, str) else payload
-        except (TypeError, ValueError, json.JSONDecodeError):
-            action_data = {"id": str(payload or "")}
-        user_id = str(action_data.get("id") or "") if isinstance(action_data, dict) else ""
-        if not user_id:
-            tab.toast("Profile unavailable", "Refresh the participant list and try again.", "ERROR")
-            return
-        if user_id in participant_profile_requests:
-            return
-        participant_profile_requests.add(user_id)
-
-        async def load_profile():
-            try:
-                await open_participant_profile(user_id)
-            finally:
-                participant_profile_requests.discard(user_id)
-
-        safe_create_task(load_profile())
-
-    def update_participants_table():
-        cur = get_current_voice_channel()
-        if not cur:
-            ui_refs["participants_title"].content = "Channel Participants (0)"
-            evaluate_js(
-                f"if (window.VCParticipantPager) "
-                f"window.VCParticipantPager.update({json.dumps(participant_pager_id)}, []);"
-            )
-            return
-
-        members = list(getattr(cur, "members", []) or [])
-        if not members:
-        # Nighty may populate channel.members after rendering the tab. Read the
-        # guild voice-state cache so the first paint includes channel members.
-            guild = getattr(cur, "guild", None)
-            voice_states = getattr(guild, "_voice_states", {}) if guild else {}
-            cached_members = []
-            for user_id, voice_state in voice_states.items():
-                state_channel = getattr(voice_state, "channel", None)
-                state_channel_id = getattr(state_channel, "id", None)
-                if state_channel_id is None:
-                    state_channel_id = getattr(voice_state, "channel_id", None)
-                if str(state_channel_id or "") != str(cur.id):
-                    continue
-                try:
-                    member = guild.get_member(int(user_id))
-                except (TypeError, ValueError):
-                    member = None
-                if member:
-                    cached_members.append(member)
-            if cached_members:
-                members = cached_members
-        sync_participant_sessions(cur, members)
-        ui_refs["participants_title"].content = f"Channel Participants ({len(members)})"
-
-        rows = []
-        for m in members:
-            vs = getattr(m, "voice", None)
-            active_states = []
-
-            if vs:
-                if getattr(vs, "self_mute", False) or getattr(vs, "mute", False):
-                    active_states.append("Mute")
-                if getattr(vs, "self_deaf", False) or getattr(vs, "deaf", False):
-                    active_states.append("Deaf")
-                if getattr(vs, "self_stream", False) or getattr(vs, "streaming", False):
-                    active_states.append("Stream")
-                if getattr(vs, "self_video", False):
-                    active_states.append("Camera")
-
-            voice_state_text = " | ".join(active_states) if active_states else "Active"
-            avatar_url = member_avatar_url(m, 128)
-
-            rows.append({
-                "id": str(m.id),
-                "name": getattr(m, "display_name", m.name),
-                "username": getattr(m, "name", ""),
-                "avatar_url": avatar_url,
-                "voice_state": voice_state_text
-            })
-
-        evaluate_js(
-            f"if (window.VCParticipantPager) "
-            f"window.VCParticipantPager.update({json.dumps(participant_pager_id)}, {json.dumps(rows)});"
-        )
-
-    def update_all_ui():
-        nonlocal status_editor_channel_id
-        try:
-            cur = get_current_voice_channel()
-            connected = cur is not None
-
-            for key, checked in (
-                ("mute_toggle", is_muted),
-                ("deafen_toggle", is_deafened),
-                ("stream_toggle", is_streaming),
-                ("camera_toggle", is_camera_on),
-            ):
-                if key in ui_refs:
-                    ui_refs[key].checked = checked if connected else False
-                    ui_refs[key].disabled = not connected
-
-            if connected:
-                g_name = cur.guild.name
-                c_name = cur.name
-                c_id = str(cur.id)
-                ui_refs["status_text"].content = "🟢  Connected"
-                ui_refs["guild_name_text"].content = f"Server: {g_name}"
-                ui_refs["channel_name_text"].content = f"Channel: #{c_name}"
-                ui_refs["channel_id_text"].content = f"ID: {c_id}"
-
-                ui_refs["join_button"].disabled = True
-                ui_refs["leave_button"].disabled = False
-
-                can_edit_status = can_set_voice_channel_status(cur)
-                ui_refs["voice_status_input"].disabled = not can_edit_status
-                ui_refs["set_channel_status_btn"].disabled = not can_edit_status
-                ui_refs["clear_channel_status_btn"].disabled = not can_edit_status
-                if status_editor_channel_id != c_id:
-                    current_status = (
-                        getattr(cur, "voice_status", None)
-                        or getattr(cur, "status", None)
-                        or ""
-                    )
-                    ui_refs["voice_status_input"].value = str(current_status)
-                    status_editor_channel_id = c_id
-                ui_refs["voice_status_hint"].content = (
-                    "Set or clear the status shown beneath this voice channel."
-                    if can_edit_status
-                    else "You do not have the Voice Channel Status permission."
-                )
-
-            else:
-                ui_refs["status_text"].content = "🔴  Disconnected"
-                ui_refs["guild_name_text"].content = "Server: -"
-                ui_refs["channel_name_text"].content = "Channel: -"
-                ui_refs["channel_id_text"].content = "ID: -"
-
-                ui_refs["join_button"].disabled = False
-                ui_refs["leave_button"].disabled = True
-                ui_refs["voice_status_input"].value = ""
-                ui_refs["voice_status_input"].disabled = True
-                ui_refs["set_channel_status_btn"].disabled = True
-                ui_refs["clear_channel_status_btn"].disabled = True
-                ui_refs["voice_status_hint"].content = "Connect through VC Manager to edit the channel status."
-                status_editor_channel_id = None
-
-            # Update session time
-            session_sec = (datetime.now() - connection_start_time).total_seconds() if (connected and connection_start_time) else 0
-            data = load_data()
-            total_sec = data.get("total_vc_time_seconds", 0) + session_sec
-
-            ui_refs["session_time_text"].content = f"Session: {format_duration(session_sec)}"
-            ui_refs["total_time_text"].content = f"Total Time: {format_duration(total_sec)}"
-
-            update_participants_table()
-
-        except Exception as e:
-            print(f"[VC Manager] Error updating UI: {e}", type_="ERROR")
-
-    def update_token_table_rows():
-        data = load_tokens()
+    def build_account_rows():
+        data = load_tokens(readonly=True)
         rows = []
         if data.get("_load_error"):
             rows.append({
@@ -8184,12 +7359,19 @@ def vc_manager_farm_script():
                 "channel": "-",
                 "status": "Not loaded",
                 "error": data["_load_error"],
+                "ping_ms": None,
+                "session_start_ts": None,
                 "connected": False,
+                "pending": False,
                 "muted": False,
                 "deafened": False,
                 "streaming": False,
                 "camera_on": False,
-                "removable": False
+                "platform": "desktop",
+                "presence_status": "online",
+                "auto_reconnect_override": None,
+                "lock_channel": False,
+                "removable": False,
             })
         for item in data.get("tokens", []):
             if not isinstance(item, dict):
@@ -8197,208 +7379,250 @@ def vc_manager_farm_script():
             tid = str(item.get("id") or "")
             name = str(item.get("label") or item.get("name") or "Account")
             client = token_clients.get(tid)
-
-            in_vc = client.is_in_vc if client else False
-            status_text = "Connected" if in_vc else (getattr(client, "status", "Idle") if client else "Not loaded")
-            error_text = getattr(client, "last_error", "") if client else "Nighty did not create a gateway client for this saved account. Remove it and add it again."
+            in_vc = bool(client and client.is_in_vc)
+            status_val = "Connected" if in_vc else (getattr(client, "status", "Idle") if client else "Not loaded")
+            error_val = getattr(client, "last_error", "") if client else "Gateway client not initialized."
             server_info = "-"
             ch_info = "-"
             if client and client.current_guild_id:
-                current_guild_id = str(client.current_guild_id)
-                cached_guild_name = next(
-                    (
-                        guild_item.get("name")
-                        for guild_item in client.guild_cache
-                        if str(guild_item.get("id")) == current_guild_id
-                    ),
-                    None,
-                )
-                if not cached_guild_name:
-                    try:
-                        primary_guild = bot.get_guild(int(current_guild_id))
-                        cached_guild_name = getattr(primary_guild, "name", None)
-                    except (TypeError, ValueError):
-                        cached_guild_name = None
-                server_info = str(cached_guild_name or f"ID: {current_guild_id}")
+                cgid = str(client.current_guild_id)
+                gname = next((g.get("name") for g in client.guild_cache if str(g.get("id")) == cgid), None)
+                if not gname:
+                    pg = bot.get_guild(int(cgid)) if cgid.isdigit() else None
+                    gname = getattr(pg, "name", None)
+                server_info = str(gname or f"ID: {cgid}")
+            elif item.get("preferred_guild_id"):
+                pgid = str(item["preferred_guild_id"])
+                gname = next((g.get("name") for g in (client.guild_cache if client else []) if str(g.get("id")) == pgid), None)
+                server_info = str(gname or f"Saved ({pgid[-6:]})")
+
             if client and client.current_channel_id:
-                channel = bot.get_channel(int(client.current_channel_id))
-                if channel:
-                    ch_info = f"#{channel.name}"
+                ccid = str(client.current_channel_id)
+                ch_obj = bot.get_channel(int(ccid)) if ccid.isdigit() else None
+                if ch_obj:
+                    ch_info = f"#{ch_obj.name}"
                 else:
-                    cached_name = next(
-                        (
-                            channel_item.get("name")
-                            for channel_items in client.channel_cache.values()
-                            for channel_item in channel_items
-                            if str(channel_item.get("id")) == str(client.current_channel_id)
-                        ),
+                    cname = next(
+                        (c.get("name") for cl in client.channel_cache.values() for c in cl if str(c.get("id")) == ccid),
                         None,
                     )
-                    ch_info = f"#{cached_name}" if cached_name else f"ID: {client.current_channel_id}"
+                    ch_info = f"#{cname}" if cname else f"ID: {ccid}"
             elif item.get("preferred_channel_id"):
-                ch_info = "Saved destination"
+                pcid = str(item["preferred_channel_id"])
+                cname = next(
+                    (c.get("name") for cl in (client.channel_cache.values() if client else []) for c in cl if str(c.get("id")) == pcid),
+                    None,
+                )
+                ch_info = f"#{cname} (saved)" if cname else "Saved destination"
 
-            uptime_text = ""
-            if client and in_vc and client.voice_session_started_at:
-                uptime_sec = max(0.0, (datetime.now() - client.voice_session_started_at).total_seconds())
-                uptime_text = format_duration(uptime_sec)
-            ping_ms = getattr(client, "latency_ms", None) if client else None
-
+            start_ts = (
+                client.voice_session_started_at.timestamp()
+                if (client and in_vc and isinstance(client.voice_session_started_at, datetime))
+                else None
+            )
             rows.append({
-                "id": str(tid),
-                "account_id": str(client.user_id) if (client and client.user_id) else f"{tid[:8]}...",
+                "id": tid,
+                "account_id": str(client.user_id) if (client and client.user_id) else str(item.get("user_id") or f"{tid[:8]}..."),
                 "name": name,
                 "avatar_url": getattr(client, "avatar_url", "") if client else "",
                 "server": server_info,
                 "channel": ch_info,
-                "status": status_text,
-                "ping_ms": ping_ms,
-                "uptime": uptime_text,
-                "error": error_text,
+                "status": status_val,
+                "error": error_val,
+                "ping_ms": getattr(client, "latency_ms", None) if client else None,
+                "session_start_ts": start_ts,
                 "connected": in_vc,
                 "pending": bool(client and client.desired_channel_id and not in_vc),
                 "muted": bool(client.is_muted) if client else False,
                 "deafened": bool(client.is_deafened) if client else False,
                 "streaming": bool(client.desired_streaming) if client else False,
-                "streaming_live": bool(client.is_streaming) if client else False,
                 "camera_on": bool(client.is_camera_on) if client else False,
-                "removable": True
+                "platform": getattr(client, "platform", item.get("platform", "desktop")),
+                "presence_status": getattr(client, "presence_status", item.get("presence_status", "online")),
+                "auto_reconnect_override": getattr(client, "auto_reconnect_override", None) if client else None,
+                "lock_channel": bool(getattr(client, "lock_channel", item.get("lock_channel", False))),
+                "removable": True,
             })
-        evaluate_js(
-            f"if (window.VCManagedAccountsPager) "
-            f"window.VCManagedAccountsPager.update({json.dumps(managed_accounts_pager_id)}, {json.dumps(rows)});"
-        )
+        return rows
 
-    async def refresh_channel_list(guild_id, preserve_selection=True):
-        nonlocal _updating_dropdowns, selected_channel_id
+    def build_dashboard_state():
+        nonlocal selected_server_id, selected_channel_id
+        cur = get_current_voice_channel()
+        connected = cur is not None
+        part_rows, resolved_members = get_channel_participant_entries(cur) if connected else ([], [])
+        if connected:
+            sync_participant_sessions(cur, resolved_members)
+        data = load_data(readonly=True)
+
+        raw_guilds = list(getattr(bot, "guilds", []) or [])
+        icon_cache = runtime_state.setdefault("guild_icon_cache", {})
+        guilds = sorted(raw_guilds, key=lambda g: str(getattr(g, "name", "")).casefold())
+        servers = []
+        for g in guilds:
+            gid_s = str(g.id)
+            g_name = str(g.name)
+            g_icon_key = (gid_s, g_name, str(getattr(g, "icon", "") or ""))
+            cached_ico = icon_cache.get(g_icon_key)
+            if cached_ico is None:
+                cached_ico = get_guild_icon_url(g)
+                if len(icon_cache) > 400:
+                    icon_cache.clear()
+                icon_cache[g_icon_key] = cached_ico
+            servers.append({"id": gid_s, "title": g_name, "icon_url": cached_ico})
+
+        if not selected_server_id and connected and getattr(cur, "guild", None):
+            selected_server_id = str(cur.guild.id)
+            selected_channel_id = str(cur.id)
+
+        channels = []
+        if selected_server_id and str(selected_server_id).isdigit():
+            sel_g = bot.get_guild(int(selected_server_id))
+            if sel_g:
+                vcs = list(getattr(sel_g, "voice_channels", []) or [])
+                seen = {getattr(c, "id", None) for c in vcs}
+                for sc in getattr(sel_g, "stage_channels", []) or []:
+                    if getattr(sc, "id", None) not in seen:
+                        vcs.append(sc)
+                for vc in vcs:
+                    cnt, _ = get_channel_participant_entries(vc)
+                    channels.append({
+                        "id": str(vc.id),
+                        "name": str(vc.name),
+                        "count": len(cnt),
+                        "limit": int(getattr(vc, "user_limit", 0) or 0),
+                    })
+                if channels and (not selected_channel_id or not any(c["id"] == str(selected_channel_id) for c in channels)):
+                    selected_channel_id = channels[0]["id"]
+
+        presets_list = [
+            {
+                "name": k,
+                "guild_name": str(v.get("guild_name") or "Server"),
+                "channel_name": str(v.get("channel_name") or "voice"),
+                "muted": bool(v.get("muted", False)),
+                "deafened": bool(v.get("deafened", False)),
+                "streaming": bool(v.get("streaming", False)),
+                "camera_on": bool(v.get("camera_on", False)),
+            }
+            for k, v in (data.get("presets") or {}).items()
+            if isinstance(v, dict)
+        ]
+
+        chan_status_val = ""
+        if connected:
+            cached_cs = runtime_state.get("channel_status_cache", {})
+            if str(cur.id) in cached_cs:
+                chan_status_val = str(cached_cs[str(cur.id)] or "")
+            else:
+                chan_status_val = str(getattr(cur, "voice_status", None) or getattr(cur, "status", None) or "")
+
+        return {
+            "version": SCRIPT_VERSION,
+            "connected": connected,
+            "guild_name": str(cur.guild.name) if connected else "",
+            "channel_name": str(cur.name) if connected else "",
+            "channel_id": str(cur.id) if connected else "",
+            "can_set_status": can_set_voice_channel_status(cur) if connected else False,
+            "channel_status_value": chan_status_val,
+            "session_start_ts": connection_start_time.timestamp() if (connected and connection_start_time) else None,
+            "recorded_total_seconds": float(data.get("total_vc_time_seconds", 0.0) or 0.0),
+            "disconnect_deadline_ts": runtime_state.get("disconnect_deadline_ts"),
+            "controls": {
+                "mute": bool(is_muted),
+                "deaf": bool(is_deafened),
+                "stream": bool(is_streaming),
+                "video": bool(is_camera_on),
+                "mirror": bool(is_mirror_controls),
+            },
+            "automation": {
+                "auto_reconnect": bool(is_auto_reconnect),
+                "alt_auto_reconnect": bool(is_alt_auto_reconnect),
+                "lock_channel": bool(is_lock_channel),
+                "leave_when_alone": bool(is_leave_when_alone),
+                "activity_alerts": bool(is_activity_alerts),
+                "auto_follow": bool(is_auto_follow),
+                "follow_target_id": str(follow_target_id or ""),
+                "timer_minutes": int(pending_timer_minutes or 0),
+            },
+            "slash": get_slash_response_settings(),
+            "servers": servers,
+            "selected_server_id": str(selected_server_id or ""),
+            "selected_channel_id": str(selected_channel_id or ""),
+            "channels": channels,
+            "participants": part_rows,
+            "presets": presets_list,
+            "watchlist": {
+                "ids": sorted(watchlist_ids),
+                "last_sighting": last_watchlist_sighting,
+            },
+            "sniper": sniper_target,
+            "bulk": dict(bulk_voice_state),
+            "accounts": build_account_rows(),
+            "dest": {
+                "account_id": str(selected_token_id or ""),
+                "guild_id": str(selected_token_guild_id or ""),
+                "channel_id": str(selected_token_channel_id or ""),
+                "servers": list(dest_servers_cache),
+                "channels": list(dest_channels_cache),
+                "hint": dest_hint_text,
+            },
+        }
+
+    _ui_push_state = {"last": 0.0, "pending": False, "last_sig": ""}
+
+    def _flush_dashboard_state(force=False):
+        _ui_push_state["pending"] = False
+        if runtime_state.get("closed"):
+            return
         try:
-            guild = bot.get_guild(int(guild_id))
-            if not guild:
-                ui_refs["channel_select"].items = [{"id": "none", "title": "Server not accessible"}]
-                ui_refs["channel_select"].selected_items = ["none"]
+            st = build_dashboard_state()
+            sig = json.dumps(st, separators=(",", ":"), sort_keys=False)
+            if not force and sig == _ui_push_state["last_sig"]:
                 return
+            _ui_push_state["last_sig"] = sig
+            _ui_push_state["last"] = time.monotonic()
+            nk_broadcast(VIEW_KEYS, {"type": "state", "data": st})
+        except Exception as err:
+            print(f"[VC Manager] UI sync error: {sanitize_log_text(err)}", type_="ERROR")
 
-            vcs = list(getattr(guild, "voice_channels", []))
-            known_ids = {getattr(channel, "id", None) for channel in vcs}
-            for channel in getattr(guild, "stage_channels", []):
-                if getattr(channel, "id", None) not in known_ids:
-                    vcs.append(channel)
-                    known_ids.add(getattr(channel, "id", None))
-            if not vcs:
-                for channel in getattr(guild, "channels", []):
-                    channel_type = str(getattr(channel, "type", "")).lower()
-                    if "voice" in channel_type or "stage" in channel_type or hasattr(channel, "bitrate"):
-                        vcs.append(channel)
+    async def _delayed_ui_flush(delay):
+        await asyncio.sleep(delay)
+        if _ui_push_state["pending"] and not runtime_state.get("closed"):
+            _flush_dashboard_state()
 
-            items = []
-            for voice_channel in vcs:
-                member_count = len(getattr(voice_channel, "members", []))
-                user_limit = int(getattr(voice_channel, "user_limit", 0) or 0)
-                limit_text = str(user_limit) if user_limit > 0 else "∞"
-                items.append({
-                    "id": str(voice_channel.id),
-                    "title": f"{voice_channel.name} ({member_count}/{limit_text})"
-                })
-            if not items:
-                items = [{"id": "none", "title": "No voice channels found"}]
+    def push_dashboard_state(immediate=True, force=False):
+        if runtime_state.get("closed"):
+            return
+        if immediate:
+            _flush_dashboard_state(force=force)
+            return
+        now = time.monotonic()
+        elapsed = now - _ui_push_state["last"]
+        if not _ui_push_state["pending"]:
+            _ui_push_state["pending"] = True
+            wait_s = max(0.04, 0.09 - elapsed)
+            safe_create_task(_delayed_ui_flush(wait_s))
 
-            _updating_dropdowns = True
-            ui_refs["channel_select"].items = items
+    def update_all_ui(force=False):
+        push_dashboard_state(immediate=True, force=force)
 
-            previous = selected_item_id(ui_refs["channel_select"].selected_items)
-            valid_ids = {i["id"] for i in items}
+    def update_participants_table():
+        push_dashboard_state(immediate=False)
 
-            if preserve_selection and previous in valid_ids:
-                ui_refs["channel_select"].selected_items = [previous]
-                selected_channel_id = previous
-            elif items and items[0]["id"] != "none":
-                ui_refs["channel_select"].selected_items = [items[0]["id"]]
-                selected_channel_id = items[0]["id"]
-            else:
-                ui_refs["channel_select"].selected_items = ["none"]
-                selected_channel_id = None
-
-        except Exception as e:
-            print(f"[VC Manager] Error refreshing channels: {e}", type_="ERROR")
-        finally:
-            _updating_dropdowns = False
-
-    async def refresh_server_list(preserve_selection=True):
-        nonlocal _updating_dropdowns, selected_server_id, selected_channel_id
-        try:
-            guilds = getattr(bot, "guilds", [])
-            guild_items = [
-                {
-                    "id": str(g.id),
-                    "title": g.name,
-                    "iconUrl": get_guild_icon_url(g)
-                }
-                for g in guilds
-            ]
-            items = [{"id": "none", "title": "Select a server"}] + guild_items
-            if not guild_items:
-                items = [{"id": "none", "title": "No servers found"}]
-
-            _updating_dropdowns = True
-            ui_refs["server_select"].items = items
-
-            previous = selected_item_id(ui_refs["server_select"].selected_items)
-            valid_ids = {i["id"] for i in items}
-
-            if preserve_selection and previous in valid_ids:
-                ui_refs["server_select"].selected_items = [previous]
-                selected_server_id = previous if previous != "none" else None
-            else:
-                ui_refs["server_select"].selected_items = ["none"]
-                selected_server_id = None
-
-            if selected_server_id and selected_server_id != "none":
-                await refresh_channel_list(selected_server_id, preserve_selection=preserve_selection)
-            else:
-                selected_channel_id = None
-                ui_refs["channel_select"].items = [{"id": "none", "title": "Select a server first"}]
-                ui_refs["channel_select"].selected_items = ["none"]
-
-        except Exception as e:
-            print(f"[VC Manager] Error refreshing servers: {e}", type_="ERROR")
-        finally:
-            _updating_dropdowns = False
+    def update_token_table_rows():
+        push_dashboard_state(immediate=False)
 
     def refresh_destination_account_items(preserve_selection=True):
         nonlocal selected_token_id
-        items = []
-        for saved_item in load_tokens().get("tokens", []):
-            if isinstance(saved_item, dict) and saved_item.get("id"):
-                item_id = str(saved_item["id"])
-                select_item = {
-                    "id": item_id,
-                    "title": str(saved_item.get("label") or saved_item.get("name") or "Managed account"),
-                }
-                client = token_clients.get(item_id)
-                if client and client.avatar_url:
-                    select_item["iconUrl"] = client.avatar_url
-                items.append(select_item)
-        ui_refs["destination_account_select"].items = items or [
-            {"id": "none", "title": "Add an account first"}
-        ]
-        valid_ids = {item["id"] for item in items}
-        if preserve_selection and selected_token_id in valid_ids:
-            ui_refs["destination_account_select"].selected_items = [selected_token_id]
-        else:
+        if not preserve_selection:
             selected_token_id = None
-            ui_refs["destination_account_select"].selected_items = ["none"] if not items else []
-            ui_refs["destination_server_select"].items = [
-                {"id": "none", "title": "Select an account first"}
-            ]
-            ui_refs["destination_server_select"].selected_items = ["none"]
-            ui_refs["destination_server_select"].disabled = True
-            ui_refs["destination_channel_select"].items = [
-                {"id": "none", "title": "Select a server first"}
-            ]
-            ui_refs["destination_channel_select"].selected_items = ["none"]
-            ui_refs["destination_channel_select"].disabled = True
-            ui_refs["destination_join_button"].disabled = True
-            ui_refs["destination_refresh_button"].disabled = not bool(items)
+        push_dashboard_state()
+
+    def refresh_preset_items(select_name=None):
+        push_dashboard_state()
+
+    def update_watchlist_sniper_ui():
+        push_dashboard_state()
 
     def get_saved_token_item(token_id):
         for saved_item in load_tokens().get("tokens", []):
@@ -8411,10 +7635,7 @@ def vc_manager_farm_script():
         token_id = str(token_id or "")
         token_data = load_tokens().get("tokens", [])
         saved_item = next(
-            (
-                item for item in token_data
-                if isinstance(item, dict) and str(item.get("id") or "") == token_id
-            ),
+            (item for item in token_data if isinstance(item, dict) and str(item.get("id") or "") == token_id),
             {},
         )
         guild_id = str(saved_item.get("preferred_guild_id") or "")
@@ -8450,1637 +7671,1582 @@ def vc_manager_farm_script():
 
         return "", "", ""
 
-    async def refresh_destination_servers(force=False):
-        nonlocal selected_token_guild_id, selected_token_channel_id
-        client = token_clients.get(str(selected_token_id or ""))
-        if not client:
-            ui_refs["destination_hint"].content = "This account is not loaded. Remove it and add a fresh token."
-            return False
-        ui_refs["destination_server_select"].loading = True
-        ui_refs["destination_refresh_button"].loading = True
+    # ==================== NIGHTYKIT POPUPS ====================
+
+    POPUP_BASE_CSS = r"""
+.p-card {
+  width: min(620px, calc(100vw - 32px)); max-width: 100%; max-height: 85vh; display: flex; flex-direction: column; gap: 14px;
+  padding: 20px; border-radius: 14px; background: var(--nk-card-bg, #0f131b); border: 1px solid var(--nk-card-border, rgba(255,255,255,0.11));
+  box-shadow: 0 24px 64px rgba(0,0,0,0.65); color: #f1f5f9; font-family: Inter, system-ui, sans-serif;
+  font-size: 13px; overflow: hidden; box-sizing: border-box;
+}
+.p-card *, .p-card *::before, .p-card *::after { box-sizing: border-box; }
+.p-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.p-title { font-size: 16px; font-weight: 700; margin: 0; }
+.p-sub { font-size: 12px; color: #94a3b8; margin-top: 2px; }
+.p-btn {
+  padding: 6px 12px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.14);
+  background: rgba(255,255,255,0.06); color: #f1f5f9; font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.p-btn:hover { background: rgba(255,255,255,0.12); }
+.p-btn.danger { background: rgba(239,68,68,0.16); border-color: rgba(239,68,68,0.36); color: #fca5a5; }
+.p-btn.primary { background: #006FEE; border-color: transparent; color: #fff; }
+.p-body { overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding-right: 4px; }
+.p-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.p-box { padding: 11px 13px; border-radius: 10px; background: rgba(255,255,255,0.035); border: 1px solid rgba(255,255,255,0.07); }
+.p-lbl { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.05em; color: #64748b; font-weight: 600; }
+.p-val { font-size: 14px; font-weight: 700; margin-top: 3px; word-break: break-word; }
+@media (max-width: 560px) {
+  .p-card { padding: 14px; max-height: 88dvh; }
+  .p-head { flex-wrap: wrap; }
+  .p-grid { grid-template-columns: 1fr; }
+}
+"""
+
+    def open_channel_info_popup():
+        cur = get_current_voice_channel()
+        if not cur:
+            tab.toast("Not connected", "Join a channel to view details.", "INFO")
+            return
+        rows, _ = get_channel_participant_entries(cur)
+        limit = int(getattr(cur, "user_limit", 0) or 0)
+        bitrate = f"{int((getattr(cur, 'bitrate', 64000) or 64000) / 1000)} kbps"
+        region = str(getattr(cur, "rtc_region", "Automatic") or "Automatic").title()
+        can_st = "Allowed" if can_set_voice_channel_status(cur) else "No permission"
+        html = f"""
+        <div class="p-card" style="width:min(480px,calc(100vw - 32px))">
+          <div class="p-head">
+            <div><h3 class="p-title">#{nk_esc(cur.name)}</h3><div class="p-sub">{nk_esc(cur.guild.name)}</div></div>
+            <button type="button" class="p-btn" id="p-close">Close</button>
+          </div>
+          <div class="p-grid">
+            <div class="p-box"><div class="p-lbl">Channel ID</div><div class="p-val" style="font-family:monospace;font-size:12.5px;">{nk_esc(cur.id)}</div></div>
+            <div class="p-box"><div class="p-lbl">Occupancy</div><div class="p-val">{len(rows)} / {limit if limit > 0 else 'Unlimited'}</div></div>
+            <div class="p-box"><div class="p-lbl">Bitrate</div><div class="p-val">{nk_esc(bitrate)}</div></div>
+            <div class="p-box"><div class="p-lbl">RTC Region</div><div class="p-val">{nk_esc(region)}</div></div>
+            <div class="p-box" style="grid-column:1/-1"><div class="p-lbl">Voice Channel Status Permission</div><div class="p-val">{nk_esc(can_st)}</div></div>
+          </div>
+        </div>
+        """
+        nk_popup("vc_channel_pop", html, css=POPUP_BASE_CSS, js="nk.$('#p-close').onclick=()=>nk.close();")
+
+    def open_logs_popup(account_id=""):
+        acct_id = str(account_id or "").strip()
+        if not acct_id:
+            sessions = get_primary_session_history(include_live=True)
+            data = load_data()
+            live_s = (datetime.now() - connection_start_time).total_seconds() if (connection_start_time and is_actually_connected()) else 0.0
+            total_str = format_duration(float(data.get("total_vc_time_seconds", 0.0) or 0.0) + max(0.0, live_s))
+            title_str = "Primary Voice Session Logs"
+
+            def do_clear():
+                d = load_data()
+                d["sessions"] = []
+                if save_data(d):
+                    tab.toast("Logs cleared", "Cleared saved primary sessions.", "SUCCESS")
+                    nk_close("vc_logs_pop")
+                    push_dashboard_state()
+        else:
+            saved_item = get_saved_token_item(acct_id) or {}
+            client = token_clients.get(acct_id)
+            sessions = [dict(s) for s in saved_item.get("sessions", []) if isinstance(s, dict)]
+            tot_sec = float(saved_item.get("total_vc_time_seconds", 0.0) or 0.0)
+            if client and client.voice_session_started_at:
+                live_s = max(0.0, (datetime.now() - client.voice_session_started_at).total_seconds())
+                gn, cn = client._voice_target_names(client.voice_session_guild_id, client.voice_session_channel_id)
+                sessions.append({
+                    "guild_name": gn,
+                    "channel_name": cn,
+                    "start_time": client.voice_session_started_at.isoformat(),
+                    "duration_seconds": live_s,
+                    "reason": "Active",
+                })
+                tot_sec += live_s
+            acct_name = (client.name if client else None) or saved_item.get("name") or "Managed Account"
+            title_str = f"{acct_name} · Session Logs"
+            total_str = format_duration(tot_sec)
+
+            def do_clear():
+                if update_saved_token(acct_id, sessions=[], total_vc_time_seconds=0.0):
+                    tab.toast("Logs cleared", f"Cleared saved sessions for {acct_name}.", "SUCCESS")
+                    nk_close("vc_logs_pop")
+
+        payload_json = nk_safe_json(list(reversed(sessions)))
+        html = f"""
+        <div class="p-card">
+          <div class="p-head">
+            <div><h3 class="p-title">{nk_esc(title_str)}</h3><div class="p-sub">{len(sessions)} sessions · Total: {nk_esc(total_str)}</div></div>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="p-btn danger" data-nk-click="clear">Clear Logs</button>
+              <button type="button" class="p-btn" id="p-close">Close</button>
+            </div>
+          </div>
+          <div class="p-body" id="p-rows"></div>
+        </div>
+        """
+        js = f"""
+        nk.$('#p-close').onclick = () => nk.close();
+        const rows = {payload_json};
+        const host = nk.$('#p-rows');
+        const fmt = s => {{
+          s = Math.max(0, Math.floor(Number(s) || 0));
+          const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+          return h > 0 ? `${{h}}h ${{m}}m ${{sec}}s` : (m > 0 ? `${{m}}m ${{sec}}s` : `${{sec}}s`);
+        }};
+        if (!rows.length) {{
+          const d = document.createElement('div');
+          d.style.cssText = 'padding:28px;text-align:center;color:#64748b;';
+          d.textContent = 'No sessions recorded.';
+          host.appendChild(d);
+        }} else {{
+          rows.forEach(r => {{
+            const box = document.createElement('div');
+            box.className = 'p-box';
+            box.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:12px;';
+            const l = document.createElement('div');
+            const t = document.createElement('div');
+            t.style.cssText = 'font-weight:600;font-size:13px;';
+            t.textContent = `#${{r.channel_name || 'voice'}} · ${{r.guild_name || 'Server'}}`;
+            const dt = r.start_time ? new Date(r.start_time).toLocaleString() : 'Unknown time';
+            const sub = document.createElement('div');
+            sub.style.cssText = 'font-size:11px;color:#94a3b8;margin-top:2px;';
+            sub.textContent = `${{dt}} · ${{r.reason || 'Left'}}`;
+            l.append(t, sub);
+            const dur = document.createElement('span');
+            dur.style.cssText = 'font-family:monospace;font-weight:700;font-size:12.5px;color:#60a5fa;white-space:nowrap;';
+            dur.textContent = fmt(r.duration_seconds);
+            box.append(l, dur);
+            host.appendChild(box);
+          }});
+        }}
+        """
+        nk_popup("vc_logs_pop", html, css=POPUP_BASE_CSS, js=js, on={"clear": do_clear})
+
+    def open_analytics_popup():
+        stats = compute_voice_analytics()
+        stats_json = nk_safe_json(stats)
+        css = POPUP_BASE_CSS + r"""
+        .an-kpis { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 8px; }
+        .an-hours { display: grid; grid-template-columns: repeat(24, minmax(0,1fr)); gap: 3px; align-items: end; height: 68px; padding-top: 8px; }
+        .an-bar { background: #006FEE; border-radius: 3px 3px 0 0; min-height: 3px; opacity: 0.85; }
+        .an-bar:hover { opacity: 1; }
+        .an-row { display: flex; flex-direction: column; gap: 4px; margin-top: 7px; }
+        .an-top { display: flex; justify-content: space-between; font-size: 12px; gap: 8px; }
+        .an-track { height: 5px; border-radius: 99px; background: rgba(255,255,255,0.08); overflow: hidden; }
+        .an-fill { height: 100%; border-radius: 99px; background: #006FEE; }
+        @media (max-width: 560px) { .an-kpis { grid-template-columns: repeat(2, minmax(0,1fr)); } }
+        """
+        html = """
+        <div class="p-card">
+          <div class="p-head">
+            <div><h3 class="p-title">Voice Analytics</h3><div class="p-sub" id="an-sub"></div></div>
+            <button type="button" class="p-btn" id="p-close">Close</button>
+          </div>
+          <div class="p-body">
+            <div class="an-kpis" id="an-kpis"></div>
+            <div class="p-box">
+              <div class="p-lbl">24-Hour Activity Distribution</div>
+              <div class="an-hours" id="an-hours"></div>
+              <div style="display:flex;justify-content:space-between;font-size:10px;color:#64748b;font-family:monospace;margin-top:4px;">
+                <span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>23:00</span>
+              </div>
+            </div>
+            <div class="p-grid">
+              <div class="p-box"><div class="p-lbl">Top Servers</div><div id="an-srvs"></div></div>
+              <div class="p-box"><div class="p-lbl">Top Channels</div><div id="an-chs"></div></div>
+            </div>
+            <div class="p-box"><div class="p-lbl">Top Shared-VC Friends</div><div id="an-fr"></div></div>
+          </div>
+        </div>
+        """
+        js = f"""
+        nk.$('#p-close').onclick = () => nk.close();
+        const st = {stats_json};
+        const fmt = s => {{
+          s = Math.max(0, Math.floor(Number(s) || 0));
+          const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+          return h > 0 ? `${{h}}h ${{m}}m` : (m > 0 ? `${{m}}m ${{sec}}s` : `${{sec}}s`);
+        }};
+        nk.$('#an-sub').textContent = `${{st.session_count || 0}} sessions · Peak hour: ${{st.peak_hour_label || '-'}}`;
+        [['Total Time', fmt(st.total_seconds)], ['Sessions', String(st.session_count || 0)], ['Longest', fmt(st.longest_seconds)], ['Average', fmt(st.average_seconds)]].forEach(([l, v]) => {{
+          const b = document.createElement('div'); b.className = 'p-box';
+          const d1 = document.createElement('div'); d1.className = 'p-lbl'; d1.textContent = l;
+          const d2 = document.createElement('div'); d2.className = 'p-val'; d2.textContent = v;
+          b.append(d1, d2); nk.$('#an-kpis').appendChild(b);
+        }});
+        const hrs = Array.isArray(st.hours) ? st.hours : new Array(24).fill(0);
+        const maxH = Math.max(1, ...hrs);
+        hrs.forEach((sec, hr) => {{
+          const bar = document.createElement('div'); bar.className = 'an-bar';
+          bar.style.height = Math.max(5, Math.round((sec / maxH) * 100)) + '%';
+          bar.title = `${{String(hr).padStart(2, '0')}}:00 · ${{fmt(sec)}}`;
+          nk.$('#an-hours').appendChild(bar);
+        }});
+        const drawList = (sel, items, color) => {{
+          const host = nk.$(sel);
+          if (!items || !items.length) {{
+            const e = document.createElement('div'); e.style.cssText = 'font-size:12px;color:#64748b;margin-top:6px;'; e.textContent = 'No data.'; host.appendChild(e); return;
+          }}
+          const mx = Math.max(1, ...items.map(i => Number(i.seconds) || 0));
+          items.forEach(i => {{
+            const r = document.createElement('div'); r.className = 'an-row';
+            const top = document.createElement('div'); top.className = 'an-top';
+            const n = document.createElement('span'); n.style.cssText = 'font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;'; n.textContent = i.label;
+            const v = document.createElement('span'); v.style.cssText = 'font-family:monospace;color:#94a3b8;flex:0 0 auto;'; v.textContent = fmt(i.seconds);
+            top.append(n, v);
+            const tr = document.createElement('div'); tr.className = 'an-track';
+            const fl = document.createElement('div'); fl.className = 'an-fill'; fl.style.background = color;
+            fl.style.width = Math.max(4, Math.round(((Number(i.seconds) || 0) / mx) * 100)) + '%';
+            tr.appendChild(fl); r.append(top, tr); host.appendChild(r);
+          }});
+        }};
+        drawList('#an-srvs', st.top_servers, '#3b82f6');
+        drawList('#an-chs', st.top_channels, '#10b981');
+        drawList('#an-fr', st.top_friends, '#a855f7');
+        """
+        nk_popup("vc_analytics_pop", html, css=css, js=js)
+
+    def profile_asset_url(asset, size=None):
+        if not asset:
+            return ""
+        candidate = asset
         try:
-            if not await client.start_gateway():
-                ui_refs["destination_hint"].content = client.last_error or "Discord did not open this account session."
-                return False
-            guilds = await client.fetch_guilds(force=force)
-            if not guilds:
-                ui_refs["destination_server_select"].items = [
-                    {"id": "none", "title": "No accessible servers"}
-                ]
-                ui_refs["destination_server_select"].selected_items = ["none"]
-                ui_refs["destination_server_select"].disabled = True
-                ui_refs["destination_hint"].content = client.last_error or "This account has no accessible servers."
-                return False
-            server_items = []
-            for guild in guilds:
-                guild_id = str(guild["id"])
-                item = {
-                    "id": guild_id,
-                    "title": guild["name"],
-                    "iconUrl": get_gateway_guild_icon_url(guild),
-                }
-                server_items.append(item)
-            ui_refs["destination_server_select"].items = server_items
-            ui_refs["destination_server_select"].disabled = False
-            saved_item = get_saved_token_item(selected_token_id) or {}
-            preferred = str(saved_item.get("preferred_guild_id") or "")
-            valid_ids = {item["id"] for item in server_items}
-            selected_token_guild_id = preferred if preferred in valid_ids else None
-            ui_refs["destination_server_select"].selected_items = (
-                [selected_token_guild_id] if selected_token_guild_id else []
-            )
-            ui_refs["destination_refresh_button"].disabled = False
-            ui_refs["destination_hint"].content = "Select a server, then choose the voice channel for this account."
-            if selected_token_guild_id:
-                await refresh_destination_channels(selected_token_guild_id, force=force)
-            else:
-                selected_token_channel_id = None
-                ui_refs["destination_channel_select"].items = [
-                    {"id": "none", "title": "Select a server first"}
-                ]
-                ui_refs["destination_channel_select"].selected_items = ["none"]
-                ui_refs["destination_channel_select"].disabled = True
-                ui_refs["destination_join_button"].disabled = True
-            return True
-        finally:
-            ui_refs["destination_server_select"].loading = False
-            ui_refs["destination_refresh_button"].loading = False
+            if size and hasattr(candidate, "with_size"):
+                candidate = candidate.with_size(size)
+        except Exception:
+            pass
+        return safe_discord_asset_url(getattr(candidate, "url", candidate))
 
-    async def refresh_destination_channels(guild_id, force=False):
-        nonlocal selected_token_guild_id, selected_token_channel_id
-        client = token_clients.get(str(selected_token_id or ""))
-        if not client:
-            return False
-        selected_token_guild_id = str(guild_id or "")
-        ui_refs["destination_channel_select"].loading = True
+    def profile_color(value, fallback="#3b82f6"):
+        if value is None:
+            return fallback
+        raw = getattr(value, "value", value)
         try:
-            channels = await client.fetch_voice_channels(selected_token_guild_id, force=force)
-            if not channels:
-                ui_refs["destination_channel_select"].items = [
-                    {"id": "none", "title": "No accessible voice channels"}
-                ]
-                ui_refs["destination_channel_select"].selected_items = ["none"]
-                ui_refs["destination_channel_select"].disabled = True
-                ui_refs["destination_join_button"].disabled = True
-                ui_refs["destination_hint"].content = client.last_error or "This account cannot access a voice channel in that server."
-                return False
-            channel_items = [{"id": item["id"], "title": item["name"]} for item in channels]
-            ui_refs["destination_channel_select"].items = channel_items
-            ui_refs["destination_channel_select"].disabled = False
-            saved_item = get_saved_token_item(selected_token_id) or {}
-            preferred = str(saved_item.get("preferred_channel_id") or "")
-            valid_ids = {item["id"] for item in channel_items}
-            selected_token_channel_id = preferred if preferred in valid_ids else None
-            ui_refs["destination_channel_select"].selected_items = (
-                [selected_token_channel_id] if selected_token_channel_id else []
+            return f"#{int(raw) & 0xFFFFFF:06x}"
+        except (TypeError, ValueError):
+            text = str(raw).strip()
+            if re.fullmatch(r"#[0-9a-fA-F]{6}", text):
+                return text
+        return fallback
+
+    def metadata_value(*metadata_items, attribute):
+        for metadata in metadata_items:
+            value = getattr(metadata, attribute, None) if metadata else None
+            if value not in (None, "", [], ()):
+                return value
+        return None
+
+    async def resolve_profile_effect_asset(effect_id):
+        effect_id = str(effect_id or "").strip()
+        if not effect_id:
+            return ""
+        cache = runtime_state.setdefault("profile_effect_assets", {})
+        if effect_id in cache:
+            return cache[effect_id]
+
+        route_type = getattr(getattr(discord_api, "http", None), "Route", None)
+        http_client = getattr(bot, "http", None)
+        if route_type is None or http_client is None:
+            cache[effect_id] = ""
+            return ""
+
+        def matching_entry(node):
+            if isinstance(node, dict):
+                identifiers = {str(node.get(key) or "") for key in ("id", "effect_id", "sku_id", "skuId")}
+                if effect_id in identifiers:
+                    return node
+                for val in node.values():
+                    found = matching_entry(val)
+                    if found is not None:
+                        return found
+            elif isinstance(node, list):
+                for val in node:
+                    found = matching_entry(val)
+                    if found is not None:
+                        return found
+            return None
+
+        def asset_urls(node, key_hint=""):
+            found = []
+            if isinstance(node, dict):
+                for k, v in node.items():
+                    found.extend(asset_urls(v, str(k)))
+            elif isinstance(node, list):
+                for v in node:
+                    found.extend(asset_urls(v, key_hint))
+            elif isinstance(node, str) and node.startswith("https://"):
+                safe_u = safe_discord_asset_url(node)
+                if safe_u:
+                    prio = {"src": 0, "reducedmotionsrc": 1, "reduced_motion_src": 1, "thumbnailpreviewsrc": 2}.get(
+                        key_hint.replace("-", "").lower(), 9
+                    )
+                    found.append((prio, safe_u))
+            return found
+
+        try:
+            payload = await http_client.request(route_type("GET", "/user-profile-effects"))
+            entry = matching_entry(payload)
+            urls = sorted(asset_urls(entry)) if entry is not None else []
+            asset = urls[0][1] if urls else ""
+        except Exception:
+            asset = ""
+        if len(cache) >= 200:
+            cache.clear()
+        cache[effect_id] = asset
+        return asset
+
+    async def open_participant_profile(user_id):
+        cur = get_current_voice_channel()
+        if not cur:
+            tab.toast("Profile unavailable", "Connect through VC Manager first.", "INFO")
+            return
+        try:
+            user_id_int = int(str(user_id))
+        except (TypeError, ValueError):
+            return
+        if str(user_id_int) in participant_profile_requests:
+            return
+        participant_profile_requests.add(str(user_id_int))
+        try:
+            guild = getattr(cur, "guild", None)
+            member = guild.get_member(user_id_int) if guild else None
+            if member is None:
+                member = next((m for m in getattr(cur, "members", []) if getattr(m, "id", None) == user_id_int), None)
+            if member is None and hasattr(bot, "get_user"):
+                member = bot.get_user(user_id_int)
+            if member is None and hasattr(bot, "fetch_user"):
+                try:
+                    member = await bot.fetch_user(user_id_int)
+                except Exception:
+                    member = None
+            if member is None:
+                tab.toast("Profile unavailable", "Could not resolve that user from Discord cache.", "INFO")
+                return
+
+            vs = getattr(member, "voice", None)
+            if vs is None and guild:
+                v_map = getattr(guild, "_voice_states", {})
+                vs = v_map.get(user_id_int) or v_map.get(str(user_id_int))
+            state_names = []
+            if vs:
+                if getattr(vs, "self_mute", False) or getattr(vs, "mute", False):
+                    state_names.append("Mute")
+                if getattr(vs, "self_deaf", False) or getattr(vs, "deaf", False):
+                    state_names.append("Deaf")
+                if getattr(vs, "self_stream", False) or getattr(vs, "streaming", False):
+                    state_names.append("Stream")
+                if getattr(vs, "self_video", False):
+                    state_names.append("Camera")
+
+            roles = [
+                str(getattr(r, "name", "")).strip()
+                for r in reversed(list(getattr(member, "roles", []) or []))
+                if str(getattr(r, "name", "")).strip() and not (r.is_default() if callable(getattr(r, "is_default", None)) else False)
+            ][:30]
+            shared = get_participant_session_history(member.id)
+            shared_total = sum(max(0.0, float(s.get("duration_seconds", 0) or 0)) for s in shared if isinstance(s, dict))
+            uname = str(getattr(member, "name", "User"))
+            disc = str(getattr(member, "discriminator", "0") or "0")
+            clan_obj = getattr(member, "clan", None) or getattr(member, "primary_guild", None)
+            clan_tag = str(getattr(clan_obj, "tag", "") or "").strip() if clan_obj else ""
+            avatar = getattr(member, "display_avatar", None)
+            decoration = getattr(member, "avatar_decoration", None)
+
+            prof_cache = runtime_state.setdefault("participant_profile_cache", {})
+            cache_key = (str(getattr(guild, "id", "")), str(member.id))
+            cached_entry = prof_cache.get(cache_key)
+            cached_rich = cached_entry[1] if (cached_entry and (time.monotonic() - cached_entry[0]) < 300.0) else None
+
+            pdata = {
+                "user_id": str(member.id),
+                "display_name": str(getattr(member, "display_name", getattr(member, "global_name", uname))),
+                "clan_tag": (cached_rich or {}).get("clan_tag", clan_tag),
+                "username_line": f"@{uname}" + (f"#{disc}" if disc != "0" else ""),
+                "avatar_url": (cached_rich or {}).get("avatar_url") or profile_asset_url(avatar, 256),
+                "decoration_url": (cached_rich or {}).get("decoration_url") or profile_asset_url(decoration, 256),
+                "banner_url": (cached_rich or {}).get("banner_url", ""),
+                "accent_color": (cached_rich or {}).get("accent_color") or profile_color(getattr(member, "color", None)),
+                "effect_url": (cached_rich or {}).get("effect_url", ""),
+                "bio": (cached_rich or {}).get("bio", ""),
+                "pronouns": (cached_rich or {}).get("pronouns", ""),
+                "badges": (cached_rich or {}).get("badges", []),
+                "roles": roles,
+                "connections": (cached_rich or {}).get("connections", []),
+                "voice_state": " | ".join(state_names) if state_names else "Active",
+                "created_at": getattr(member, "created_at", None).strftime("%b %d, %Y") if getattr(member, "created_at", None) else "-",
+                "joined_at": getattr(member, "joined_at", None).strftime("%b %d, %Y") if getattr(member, "joined_at", None) else "-",
+                "shared_count": len(shared),
+                "shared_total": format_duration(shared_total),
+                "loading": cached_rich is None and callable(getattr(member, "profile", None)),
+            }
+            p_json = nk_safe_json(pdata)
+            p_css = POPUP_BASE_CSS + r"""
+            .pr-card { width: min(500px, calc(100vw - 32px)); max-width: 100%; max-height: 86vh; border-radius: 16px; background: var(--nk-card-bg, #0f131b); border: 1px solid var(--nk-card-border, rgba(255,255,255,0.12)); overflow: hidden; display: flex; flex-direction: column; position: relative; color: #f1f5f9; font-family: Inter, system-ui, sans-serif; }
+            .pr-fx { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; z-index: 4; opacity: 0.88; }
+            .pr-banner { height: 118px; background: var(--accent, #3b82f6); background-size: cover; background-position: center; position: relative; flex: 0 0 auto; }
+            .pr-close { position: absolute; top: 10px; right: 10px; z-index: 6; background: rgba(0,0,0,0.55); border: 1px solid rgba(255,255,255,0.18); color: #fff; border-radius: 8px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
+            .pr-av-wrap { position: relative; width: 82px; height: 82px; margin: -42px 0 0 18px; flex: 0 0 auto; z-index: 3; }
+            .pr-av { width: 82px; height: 82px; border-radius: 50%; border: 5px solid #13151d; object-fit: cover; background: #1e2230; }
+            .pr-dec { position: absolute; inset: -6px; width: 94px; height: 94px; pointer-events: none; }
+            .pr-body { padding: 10px 18px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; position: relative; z-index: 3; }
+            .pr-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+            .pr-chip { font-size: 11px; padding: 3px 8px; border-radius: 6px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.09); }
+            .pr-clan { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 6px; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.14); color: #e2e8f0; vertical-align: middle; margin-left: 6px; }
+            .pr-badges { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; margin-top: 4px; }
+            .pr-badges img { width: 20px; height: 20px; }
+            .pr-emoji { width: 18px; height: 18px; vertical-align: text-bottom; object-fit: contain; }
+            .pr-spoil { background: #262b38; color: transparent; border-radius: 4px; padding: 0 4px; cursor: pointer; transition: color 0.14s ease, background 0.14s ease; }
+            .pr-spoil.rev { color: inherit; background: rgba(255,255,255,0.08); }
+            .pr-bio-code { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 11.5px; padding: 1px 5px; border-radius: 4px; background: rgba(0,0,0,0.38); }
+            .pr-top-row { display: flex; justify-content: space-between; align-items: flex-end; gap: 8px; flex-wrap: wrap; padding-right: 18px; position: relative; z-index: 5; }
+            .pr-acts { display: flex; gap: 6px; padding-bottom: 4px; flex-wrap: wrap; }
+            @media (max-width: 480px) {
+              .pr-card { max-height: 88dvh; }
+              .pr-top-row { padding: 0 14px; }
+              .pr-av-wrap { margin: -36px 0 0 0; width: 72px; height: 72px; }
+              .pr-av { width: 72px; height: 72px; }
+              .pr-dec { width: 84px; height: 84px; }
+              .pr-body { padding: 10px 14px 14px; }
+            }
+            """
+            p_html = """
+            <div class="pr-card" id="pr-root">
+              <div class="pr-banner" id="pr-banner"><button type="button" class="pr-close" id="pr-close">Close</button></div>
+              <div class="pr-top-row">
+                <div class="pr-av-wrap"><img class="pr-av" id="pr-av" alt="" /><img class="pr-dec" id="pr-dec" hidden alt="" /></div>
+                <div class="pr-acts">
+                  <button type="button" class="p-btn primary" id="pr-follow">Follow</button>
+                  <button type="button" class="p-btn" id="pr-watch">Watch</button>
+                  <button type="button" class="p-btn" id="pr-copy">Copy ID</button>
+                </div>
+              </div>
+              <div class="pr-body">
+                <div>
+                  <div style="font-size:18px;font-weight:700;display:flex;align-items:center;flex-wrap:wrap;" id="pr-dname"></div>
+                  <div style="font-size:12.5px;color:#94a3b8;" id="pr-uname"></div>
+                  <div class="pr-badges" id="pr-badges"></div>
+                </div>
+                <div class="p-box" id="pr-bio-box" hidden><div class="p-lbl">About Me</div><div id="pr-bio" style="margin-top:5px;font-size:12.5px;line-height:1.45;white-space:pre-wrap;word-break:break-word;"></div></div>
+                <div class="p-grid">
+                  <div class="p-box"><div class="p-lbl">Voice State</div><div class="p-val" style="font-size:12.5px;" id="pr-vs"></div></div>
+                  <div class="p-box"><div class="p-lbl">Shared VC Time</div><div class="p-val" style="font-size:12.5px;" id="pr-shared"></div></div>
+                  <div class="p-box"><div class="p-lbl">Created</div><div class="p-val" style="font-size:12.5px;" id="pr-created"></div></div>
+                  <div class="p-box"><div class="p-lbl">Joined Server</div><div class="p-val" style="font-size:12.5px;" id="pr-joined"></div></div>
+                </div>
+                <div class="p-box" id="pr-roles-box" hidden><div class="p-lbl" style="margin-bottom:6px;">Roles</div><div class="pr-chips" id="pr-roles"></div></div>
+                <div class="p-box" id="pr-conn-box" hidden><div class="p-lbl" style="margin-bottom:6px;">Connections</div><div class="pr-chips" id="pr-conns"></div></div>
+              </div>
+            </div>
+            """
+            p_js = f"""
+            const p = {p_json};
+            const escH = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+            const fmtBio = raw => {{
+              let h = escH(raw);
+              h = h.replace(/&lt;(a?):([A-Za-z0-9_~]+):(\\d{{15,22}})&gt;/g, (_, anim, nm, id) => {{
+                const ext = anim === 'a' ? 'gif' : 'webp';
+                return `<img class="pr-emoji" src="https://cdn.discordapp.com/emojis/${{id}}.${{ext}}?size=48" alt=":${{nm}}:" title=":${{nm}}:" />`;
+              }});
+              h = h.replace(/`([^`\\n]+)`/g, '<code class="pr-bio-code">$1</code>');
+              h = h.replace(/\\*\\*([^*\\n]+)\\*\\*/g, '<strong>$1</strong>');
+              h = h.replace(/\\|\\|([^|\\n]+)\\|\\|/g, '<span class="pr-spoil" data-spoil="1">$1</span>');
+              return h;
+            }};
+            nk.$('#pr-close').onclick = () => nk.close();
+            nk.$('#pr-root').style.setProperty('--accent', p.accent_color || '#3b82f6');
+            if (p.banner_url) nk.$('#pr-banner').style.backgroundImage = `url(${{JSON.stringify(p.banner_url)}})`;
+            if (p.effect_url) {{
+              const cleanFx = p.effect_url.split('?')[0].toLowerCase();
+              const fxEl = (cleanFx.endsWith('.webm') || cleanFx.endsWith('.mp4')) ? document.createElement('video') : document.createElement('img');
+              fxEl.className = 'pr-fx';
+              fxEl.src = p.effect_url;
+              if (fxEl.tagName === 'VIDEO') {{ fxEl.autoplay = true; fxEl.loop = true; fxEl.muted = true; fxEl.playsInline = true; }}
+              nk.$('#pr-root').appendChild(fxEl);
+            }}
+            nk.$('#pr-av').src = p.avatar_url || 'https://cdn.discordapp.com/embed/avatars/0.png';
+            if (p.decoration_url) {{ nk.$('#pr-dec').src = p.decoration_url; nk.$('#pr-dec').hidden = false; }}
+            const dn = nk.$('#pr-dname');
+            dn.textContent = p.display_name;
+            if (p.clan_tag) {{
+              const tg = document.createElement('span'); tg.className = 'pr-clan'; tg.textContent = p.clan_tag; dn.appendChild(tg);
+            }}
+            nk.$('#pr-uname').textContent = p.username_line + (p.pronouns ? ' · ' + p.pronouns : '');
+            (p.badges || []).forEach(b => {{ const i = document.createElement('img'); i.src = b.url; i.title = b.description; nk.$('#pr-badges').appendChild(i); }});
+            if (p.bio) {{
+              const bb = nk.$('#pr-bio');
+              nk.$('#pr-bio-box').hidden = false;
+              bb.innerHTML = fmtBio(p.bio);
+              bb.onclick = e => {{ const sp = e.target.closest('[data-spoil]'); if (sp) sp.classList.toggle('rev'); }};
+            }}
+            nk.$('#pr-vs').textContent = p.voice_state;
+            nk.$('#pr-shared').textContent = `${{p.shared_count}} session(s) · ${{p.shared_total}}`;
+            nk.$('#pr-created').textContent = p.created_at;
+            nk.$('#pr-joined').textContent = p.joined_at;
+            if (p.roles && p.roles.length) {{
+              nk.$('#pr-roles-box').hidden = false;
+              p.roles.forEach(r => {{ const s = document.createElement('span'); s.className = 'pr-chip'; s.textContent = r; nk.$('#pr-roles').appendChild(s); }});
+            }}
+            if (p.connections && p.connections.length) {{
+              nk.$('#pr-conn-box').hidden = false;
+              p.connections.forEach(c => {{ const s = document.createElement('span'); s.className = 'pr-chip'; s.textContent = c; nk.$('#pr-conns').appendChild(s); }});
+            }}
+            const applyRich = r => {{
+              if (!r) return;
+              if (r.accent_color) nk.$('#pr-root').style.setProperty('--accent', r.accent_color);
+              if (r.avatar_url) nk.$('#pr-av').src = r.avatar_url;
+              if (r.banner_url) nk.$('#pr-banner').style.backgroundImage = `url(${{JSON.stringify(r.banner_url)}})`;
+              if (r.decoration_url) {{ nk.$('#pr-dec').src = r.decoration_url; nk.$('#pr-dec').hidden = false; }}
+              if (r.effect_url && !nk.$('.pr-fx')) {{
+                const cleanFx = r.effect_url.split('?')[0].toLowerCase();
+                const fxEl = (cleanFx.endsWith('.webm') || cleanFx.endsWith('.mp4')) ? document.createElement('video') : document.createElement('img');
+                fxEl.className = 'pr-fx'; fxEl.src = r.effect_url;
+                if (fxEl.tagName === 'VIDEO') {{ fxEl.autoplay = true; fxEl.loop = true; fxEl.muted = true; fxEl.playsInline = true; }}
+                nk.$('#pr-root').appendChild(fxEl);
+              }}
+              if (r.pronouns) nk.$('#pr-uname').textContent = p.username_line + ' · ' + r.pronouns;
+              if (r.clan_tag && !nk.$('.pr-clan')) {{
+                const tg = document.createElement('span'); tg.className = 'pr-clan'; tg.textContent = r.clan_tag; nk.$('#pr-dname').appendChild(tg);
+              }}
+              if (r.badges && r.badges.length) {{
+                const bg = nk.$('#pr-badges'); bg.innerHTML = '';
+                r.badges.forEach(b => {{ const i = document.createElement('img'); i.src = b.url; i.title = b.description; bg.appendChild(i); }});
+              }}
+              if (r.bio) {{
+                const bb = nk.$('#pr-bio'); delete nk.$('#pr-bio-box').dataset.ld; nk.$('#pr-bio-box').hidden = false; bb.innerHTML = fmtBio(r.bio);
+                bb.onclick = e => {{ const sp = e.target.closest('[data-spoil]'); if (sp) sp.classList.toggle('rev'); }};
+              }} else if (nk.$('#pr-bio-box').dataset.ld) {{
+                delete nk.$('#pr-bio-box').dataset.ld;
+                nk.$('#pr-bio-box').hidden = true;
+              }}
+              if (r.connections && r.connections.length) {{
+                const ch = nk.$('#pr-conns'); ch.innerHTML = ''; nk.$('#pr-conn-box').hidden = false;
+                r.connections.forEach(c => {{ const s = document.createElement('span'); s.className = 'pr-chip'; s.textContent = c; ch.appendChild(s); }});
+              }}
+            }};
+            if (p.loading && !p.bio) {{
+              nk.$('#pr-bio-box').hidden = false;
+              nk.$('#pr-bio-box').dataset.ld = '1';
+              nk.$('#pr-bio').textContent = 'Loading profile details...';
+            }}
+            nk.on(m => {{ if (m && m.type === 'hydrate' && m.user_id === p.user_id) applyRich(m.data); }});
+            nk.$('#pr-follow').onclick = () => {{ nk.call('follow', p.user_id); nk.close(); }};
+            nk.$('#pr-watch').onclick = () => {{ nk.call('watch', p.user_id); nk.close(); }};
+            nk.$('#pr-copy').onclick = function() {{
+              if (navigator.clipboard && window.isSecureContext) {{
+                navigator.clipboard.writeText(p.user_id).catch(() => window.prompt('Copy User ID:', p.user_id));
+              }} else {{
+                window.prompt('Copy User ID:', p.user_id);
+              }}
+              this.textContent = 'Copied';
+            }};
+            """
+            nk_popup(
+                "vc_profile_pop",
+                p_html,
+                css=p_css,
+                js=p_js,
+                on={
+                    "follow": nk_quick_follow,
+                    "watch": nk_watch_add,
+                },
             )
-            ui_refs["destination_join_button"].disabled = not bool(selected_token_channel_id)
-            return True
+
+            # Hydrate full profile details in the background so popup opens in 0ms
+            hydrate_inflight = runtime_state.setdefault("profile_hydrate_inflight", set())
+            if cached_rich is None and callable(getattr(member, "profile", None)) and cache_key not in hydrate_inflight:
+                hydrate_inflight.add(cache_key)
+
+                async def hydrate_profile():
+                    try:
+                        full_profile = None
+                        try:
+                            try:
+                                full_profile = await member.profile(with_mutual_guilds=False, with_mutual_friends_count=False, with_mutual_friends=False)
+                            except TypeError:
+                                full_profile = await member.profile()
+                        except Exception:
+                            full_profile = None
+                        if not full_profile:
+                            nk_send("vc_profile_pop", {"type": "hydrate", "user_id": str(member.id), "data": {"bio": ""}})
+                            return
+                        gmeta = getattr(full_profile, "metadata", None)
+                        smeta = getattr(full_profile, "guild_metadata", None)
+                        bio_v = metadata_value(smeta, gmeta, attribute="bio") or getattr(full_profile, "display_bio", None) or getattr(full_profile, "bio", None) or ""
+                        pron_v = metadata_value(smeta, gmeta, attribute="pronouns") or getattr(full_profile, "pronouns", None) or ""
+                        ban_v = metadata_value(smeta, gmeta, attribute="banner") or getattr(full_profile, "banner", None)
+                        eff_id = metadata_value(smeta, gmeta, attribute="effect_id") or getattr(full_profile, "effect_id", None)
+                        acc_v = metadata_value(smeta, gmeta, attribute="accent_color") or getattr(full_profile, "accent_color", None)
+                        dec_v = getattr(full_profile, "avatar_decoration", None)
+                        clan_v = getattr(full_profile, "clan", None) or getattr(full_profile, "primary_guild", None)
+                        badges_v = []
+                        for b in list(getattr(full_profile, "badges", []) or []):
+                            u = profile_asset_url(getattr(b, "url", None))
+                            if u:
+                                badges_v.append({"url": u, "description": str(getattr(b, "description", "Badge") or "Badge")})
+                        conns_v = []
+                        for conn in list(getattr(full_profile, "connections", []) or []):
+                            cname = str(getattr(conn, "name", "") or "").strip()
+                            ctype = getattr(conn, "type", "")
+                            ctype = str(getattr(ctype, "name", ctype) or "").strip().title()
+                            lbl = " · ".join(x for x in (ctype, cname) if x)
+                            if lbl:
+                                conns_v.append(lbl)
+                        eff_url = await resolve_profile_effect_asset(eff_id) if eff_id else ""
+                        rich = {
+                            "clan_tag": str(getattr(clan_v, "tag", "") or "").strip() if clan_v else clan_tag,
+                            "avatar_url": profile_asset_url(getattr(full_profile, "display_avatar", None), 256),
+                            "decoration_url": profile_asset_url(dec_v, 256),
+                            "banner_url": profile_asset_url(ban_v, 1024),
+                            "accent_color": profile_color(acc_v) if acc_v is not None else "",
+                            "effect_url": safe_discord_asset_url(eff_url),
+                            "bio": str(bio_v),
+                            "pronouns": str(pron_v),
+                            "badges": badges_v,
+                            "connections": conns_v[:16],
+                        }
+                        if len(prof_cache) > 100:
+                            prof_cache.clear()
+                        prof_cache[cache_key] = (time.monotonic(), rich)
+                        nk_send("vc_profile_pop", {"type": "hydrate", "user_id": str(member.id), "data": rich})
+                    except Exception:
+                        nk_send("vc_profile_pop", {"type": "hydrate", "user_id": str(member.id), "data": {"bio": ""}})
+                    finally:
+                        hydrate_inflight.discard(cache_key)
+
+                safe_create_task(hydrate_profile())
         finally:
-            ui_refs["destination_channel_select"].loading = False
+            participant_profile_requests.discard(str(user_id_int))
 
-    # Event handlers for UI buttons and toggles
-    def handle_bulk_mute_toggle(checked):
-        bulk_voice_state["mute"] = as_bool(checked)
+    # ==================== NIGHTYKIT ACTION HANDLERS ====================
 
-    def handle_bulk_deafen_toggle(checked):
-        bulk_voice_state["deaf"] = as_bool(checked)
+    async def resolve_join_channel(payload):
+        payload = payload if isinstance(payload, dict) else {}
+        direct_raw = str(payload.get("direct") or "").strip()
+        ch_id = extract_channel_id(direct_raw) if direct_raw else str(payload.get("channel_id") or selected_channel_id or "").strip()
+        if not ch_id or not ch_id.isdigit():
+            tab.toast("Invalid channel", "Select a voice channel or paste a valid channel ID / URL.", "ERROR")
+            return None, None, None
+        ch_int = int(ch_id)
+        ch = bot.get_channel(ch_int)
+        if not is_voice_channel(ch):
+            for g in getattr(bot, "guilds", []):
+                cand = g.get_channel(ch_int)
+                if is_voice_channel(cand):
+                    ch = cand
+                    break
+        if not is_voice_channel(ch):
+            try:
+                cand = await bot.fetch_channel(ch_int)
+                if is_voice_channel(cand):
+                    ch = cand
+            except Exception:
+                ch = None
+        if is_voice_channel(ch):
+            return str(ch.guild.id), str(ch.id), str(ch.name)
+        fallback_gid = str(payload.get("guild_id") or selected_server_id or "").strip()
+        if fallback_gid.isdigit() and not direct_raw:
+            return fallback_gid, ch_id, ch_id
+        tab.toast("Channel unavailable", "Nighty cannot access that voice channel.", "ERROR")
+        return None, None, None
 
-    def handle_bulk_stream_toggle(checked):
-        bulk_voice_state["stream"] = as_bool(checked)
-
-    def handle_bulk_camera_toggle(checked):
-        bulk_voice_state["video"] = as_bool(checked)
-
-    async def handle_server_select(selected_items):
+    def nk_select_server(guild_id):
         nonlocal selected_server_id, selected_channel_id
-        value = selected_item_id(selected_items)
-        if _updating_dropdowns:
-            return
-        if value in ("", "none", "loading", "error"):
-            selected_server_id = None
-            selected_channel_id = None
-            ui_refs["channel_select"].items = [{"id": "none", "title": "Select a server first"}]
-            ui_refs["channel_select"].selected_items = ["none"]
-            return
-        selected_server_id = value
-        await refresh_channel_list(selected_server_id, preserve_selection=False)
+        gid = str(guild_id or "").strip()
+        selected_server_id = gid if gid.isdigit() else None
+        selected_channel_id = None
+        push_dashboard_state(immediate=True)
 
-    async def handle_channel_select(selected_items):
+    def nk_select_channel(channel_id):
         nonlocal selected_channel_id
-        value = selected_item_id(selected_items)
-        if _updating_dropdowns or value in ("", "none", "loading", "error"):
-            return
-        selected_channel_id = value
+        cid = str(channel_id or "").strip()
+        selected_channel_id = cid if cid.isdigit() else None
 
-    async def handle_destination_account_select(selected_items):
-        nonlocal selected_token_id, selected_token_guild_id, selected_token_channel_id
-        token_id = selected_item_id(selected_items)
-        selected_token_id = token_id if token_id and token_id != "none" else None
-        selected_token_guild_id = None
-        selected_token_channel_id = None
-        ui_refs["destination_join_button"].disabled = True
-        ui_refs["destination_refresh_button"].disabled = not bool(selected_token_id)
-        if not selected_token_id:
-            refresh_destination_account_items(preserve_selection=False)
+    async def nk_join_voice(payload):
+        gid, cid, cname = await resolve_join_channel(payload)
+        if not gid or not cid:
             return
-        ui_refs["destination_hint"].content = "Loading servers for this account..."
-        await refresh_destination_servers(force=False)
+        if not await connect(gid, cid):
+            tab.toast("Join failed", "Nighty could not send the voice join request.", "ERROR")
+            return
+        for _ in range(10):
+            await asyncio.sleep(0.4)
+            if await sync_voice_state(update_ui=True):
+                tab.toast("Connected", f"Joined #{cname}.", "SUCCESS")
+                return
+        set_managed_target()
+        push_dashboard_state()
+        tab.toast("Timed out", f"Discord did not confirm #{cname}.", "ERROR")
 
-    async def handle_destination_server_select(selected_items):
-        nonlocal selected_token_guild_id, selected_token_channel_id
-        guild_id = selected_item_id(selected_items)
-        selected_token_guild_id = guild_id if guild_id and guild_id != "none" else None
-        selected_token_channel_id = None
-        ui_refs["destination_join_button"].disabled = True
-        if not selected_token_guild_id:
-            ui_refs["destination_channel_select"].items = [
-                {"id": "none", "title": "Select a server first"}
-            ]
-            ui_refs["destination_channel_select"].selected_items = ["none"]
-            ui_refs["destination_channel_select"].disabled = True
+    async def nk_load_full(payload):
+        nonlocal is_muted, is_deafened, is_streaming, is_camera_on
+        gid, cid, cname = await resolve_join_channel(payload)
+        if not gid or not cid:
             return
-        update_saved_token(selected_token_id, preferred_guild_id=selected_token_guild_id)
-        await refresh_destination_channels(selected_token_guild_id, force=False)
+        old = (is_muted, is_deafened, is_streaming, is_camera_on)
+        is_muted = is_deafened = is_streaming = is_camera_on = True
+        if not await connect(gid, cid):
+            is_muted, is_deafened, is_streaming, is_camera_on = old
+            push_dashboard_state()
+            tab.toast("Join failed", "Could not send full-load voice join.", "ERROR")
+            return
+        for _ in range(12):
+            await asyncio.sleep(0.4)
+            if get_current_voice_channel():
+                schedule_primary_stream_start(gid, cid)
+                d = load_data()
+                d["settings"].update({"muted": True, "deafened": True, "streaming": True, "camera_on": True})
+                save_data(d)
+                if is_mirror_controls:
+                    await sync_managed_voice_controls(mute=True, deaf=True, stream=True, video=True)
+                await sync_voice_state(update_ui=True)
+                tab.toast("Loaded Full", f"Joined #{cname} with Mute, Deafen, Stream, and Camera.", "SUCCESS")
+                return
+        is_muted, is_deafened, is_streaming, is_camera_on = old
+        set_managed_target()
+        push_dashboard_state()
+        tab.toast("Timed out", f"Discord did not confirm #{cname}.", "ERROR")
 
-    async def handle_destination_channel_select(selected_items):
-        nonlocal selected_token_channel_id
-        channel_id = selected_item_id(selected_items)
-        selected_token_channel_id = channel_id if channel_id and channel_id != "none" else None
-        ui_refs["destination_join_button"].disabled = not bool(selected_token_channel_id)
-        if selected_token_channel_id:
-            destination_saved = update_saved_token(
-                selected_token_id,
-                preferred_guild_id=selected_token_guild_id,
-                preferred_channel_id=selected_token_channel_id,
-            )
-            ui_refs["destination_hint"].content = (
-                "Destination saved. Join Channel connects only this managed account."
-                if destination_saved
-                else "Nighty could not save this destination. Check the scripts JSON folder permissions."
-            )
+    async def nk_leave_voice():
+        if await disconnect_from_voice(intentional=True):
+            tab.toast("Disconnected", "Left the voice channel.", "SUCCESS")
+        else:
+            tab.toast("Not connected", "No active managed voice session.", "INFO")
+        push_dashboard_state()
 
-    async def handle_destination_refresh():
-        if not selected_token_id:
-            tab.toast("Account required", "Select a managed account first.", "ERROR")
-            return
-        await refresh_destination_servers(force=True)
+    async def nk_refresh_servers():
+        push_dashboard_state()
+        tab.toast("Refreshed", "Reloaded servers, channels, and participants.", "SUCCESS")
 
-    async def handle_destination_join():
-        client = token_clients.get(str(selected_token_id or ""))
-        if not client:
-            tab.toast("Account unavailable", "Select a loaded managed account.", "ERROR")
+    async def nk_set_channel_status(text):
+        cur = get_current_voice_channel()
+        if not cur:
+            tab.toast("Not connected", "Connect through VC Manager first.", "ERROR")
             return
-        if not selected_token_guild_id or not selected_token_channel_id:
-            tab.toast("Destination required", "Select a server and voice channel for this account.", "ERROR")
+        ok, res = await set_voice_channel_status(cur, str(text or ""))
+        if ok:
+            runtime_state.setdefault("channel_status_cache", {})[str(cur.id)] = res
+            tab.toast("Channel Status", "Updated" if res else "Cleared", "SUCCESS")
+            push_dashboard_state(immediate=True, force=True)
+        else:
+            tab.toast("Channel Status", res, "ERROR")
+            push_dashboard_state(immediate=True)
+
+    async def nk_set_control(payload):
+        nonlocal is_mirror_controls
+        payload = payload if isinstance(payload, dict) else {}
+        key = str(payload.get("key") or "")
+        if key == "mirror":
+            is_mirror_controls = not is_mirror_controls
+            if not update_data(lambda d: d["settings"].__setitem__("mirror_controls_to_alts", is_mirror_controls)):
+                is_mirror_controls = not is_mirror_controls
+                push_dashboard_state(immediate=True, force=True)
+                tab.toast("Save failed", "Could not save Mirror to Alts setting.", "ERROR")
+                return
+            push_dashboard_state(immediate=True)
+            tab.toast("Mirror to Alts", "Enabled" if is_mirror_controls else "Disabled", "SUCCESS")
             return
-        ui_refs["destination_join_button"].loading = True
-        try:
-            joined = await client.join_vc(
-                selected_token_guild_id,
-                selected_token_channel_id,
+        if not is_actually_connected():
+            push_dashboard_state(immediate=True, force=True)
+            tab.toast("Not connected", "Join a voice channel before toggling controls.", "ERROR")
+            return
+        cur_map = {"mute": is_muted, "deaf": is_deafened, "stream": is_streaming, "video": is_camera_on}
+        if key not in cur_map:
+            return
+        target_val = not cur_map[key]
+        if await update_voice_state(**{key: target_val}):
+            lbl = {"mute": "Microphone mute", "deaf": "Audio deafen", "stream": "Screen share", "video": "Camera"}[key]
+            tab.toast(lbl, "Enabled" if target_val else "Disabled", "SUCCESS")
+        else:
+            push_dashboard_state(immediate=True, force=True)
+            tab.toast("Control failed", "Discord rejected the voice control update.", "ERROR")
+
+    async def nk_set_auto(key):
+        nonlocal is_auto_reconnect, is_alt_auto_reconnect, is_lock_channel, is_leave_when_alone, is_activity_alerts, is_auto_follow
+        key = str(key or "")
+        if key in ("ephemeral", "use_theme", "detailed_status"):
+            s = get_slash_response_settings()
+            s[key] = not bool(s.get(key, True))
+            if not save_slash_response_settings(s):
+                push_dashboard_state(immediate=True, force=True)
+                tab.toast("Save failed", "Could not save slash setting.", "ERROR")
+                return
+            push_dashboard_state()
+            tab.toast("Slash Settings", f"{key.replace('_', ' ').title()}: {'On' if s[key] else 'Off'}", "SUCCESS")
+            return
+
+        if key == "auto_reconnect":
+            is_auto_reconnect = not is_auto_reconnect
+            update_data(lambda d: d["settings"].__setitem__("auto_reconnect", is_auto_reconnect))
+            if not is_auto_reconnect:
+                rt = runtime_state.get("startup_voice_restore")
+                if rt and not rt.done():
+                    rt.cancel()
+        elif key == "alt_auto_reconnect":
+            is_alt_auto_reconnect = not is_alt_auto_reconnect
+            update_data(lambda d: d["settings"].__setitem__("alt_auto_reconnect", is_alt_auto_reconnect))
+            for cl in list(token_clients.values()):
+                if cl._effective_auto_reconnect() and not cl._terminal_failure and not cl._closing:
+                    if not cl._gateway_transport_alive():
+                        cl._schedule_reconnect(0)
+                    elif cl.desired_channel_id and not cl.is_in_vc:
+                        cl._schedule_voice_restore(0)
+                elif not cl._effective_auto_reconnect():
+                    if cl.reconnect_task and not cl.reconnect_task.done():
+                        cl.reconnect_task.cancel()
+                    if cl._restore_task and not cl._restore_task.done():
+                        cl._restore_task.cancel()
+        elif key == "lock_channel":
+            is_lock_channel = not is_lock_channel
+            update_data(lambda d: d["settings"].__setitem__("lock_channel", is_lock_channel))
+        elif key == "leave_when_alone":
+            is_leave_when_alone = not is_leave_when_alone
+            update_data(lambda d: d["settings"].__setitem__("leave_when_alone", is_leave_when_alone))
+        elif key == "activity_alerts":
+            is_activity_alerts = not is_activity_alerts
+            update_data(lambda d: d["settings"].__setitem__("activity_alerts", is_activity_alerts))
+        elif key == "auto_follow":
+            if not is_auto_follow and not str(follow_target_id or "").isdigit():
+                push_dashboard_state(immediate=True, force=True)
+                tab.toast("Target required", "Save a numeric Discord User ID before enabling Auto-Follow.", "ERROR")
+                return
+            is_auto_follow = not is_auto_follow
+            update_data(lambda d: d["settings"].__setitem__("auto_follow", is_auto_follow))
+        push_dashboard_state()
+
+    async def nk_set_follow_target(raw_id):
+        nonlocal follow_target_id, is_auto_follow
+        cleaned = re.sub(r"\D", "", str(raw_id or ""))
+        if cleaned and not (17 <= len(cleaned) <= 20):
+            tab.toast("Invalid User ID", "Enter a 17-20 digit Discord User ID.", "ERROR")
+            return
+        follow_target_id = cleaned
+        if not cleaned:
+            is_auto_follow = False
+        update_data(lambda d: d["settings"].update({"follow_target_id": follow_target_id, "auto_follow": is_auto_follow}))
+        push_dashboard_state()
+        tab.toast("Follow target", f"Target set to {cleaned}" if cleaned else "Cleared follow target.", "SUCCESS")
+
+    async def nk_quick_follow(uid):
+        nonlocal follow_target_id, is_auto_follow
+        cleaned = re.sub(r"\D", "", str(uid or ""))
+        if not cleaned or not (17 <= len(cleaned) <= 20):
+            return
+        follow_target_id = cleaned
+        is_auto_follow = True
+        update_data(lambda d: d["settings"].update({"follow_target_id": cleaned, "auto_follow": True}))
+        push_dashboard_state()
+        tab.toast("Auto-Follow enabled", f"Now following user {cleaned}.", "SUCCESS")
+
+    async def nk_save_timer(mins_val):
+        nonlocal pending_timer_minutes
+        pending_timer_minutes = timer_minutes(mins_val)
+        update_data(lambda d: d["settings"].__setitem__("auto_disconnect_minutes", pending_timer_minutes if pending_timer_minutes > 0 else None))
+        await schedule_disconnect(pending_timer_minutes)
+        push_dashboard_state()
+        tab.toast("Disconnect timer", f"Set to {pending_timer_minutes} min" if pending_timer_minutes > 0 else "Disabled", "SUCCESS")
+
+    def nk_preset_save(name_val):
+        cur = get_current_voice_channel()
+        if not cur:
+            tab.toast("Not connected", "Connect through VC Manager before saving a preset.", "ERROR")
+            return False
+        pname = str(name_val or "").strip()[:32]
+        if not pname:
+            tab.toast("Name required", "Enter a preset name.", "ERROR")
+            return False
+        entry_payload = {
+            "guild_id": str(cur.guild.id),
+            "guild_name": str(cur.guild.name),
+            "channel_id": str(cur.id),
+            "channel_name": str(cur.name),
+            "muted": bool(is_muted),
+            "deafened": bool(is_deafened),
+            "streaming": bool(is_streaming),
+            "camera_on": bool(is_camera_on),
+        }
+        over_limit = [False]
+
+        def _apply(d):
+            presets = d.setdefault("presets", {})
+            if pname not in presets and len(presets) >= 100:
+                over_limit[0] = True
+                return False
+            presets[pname] = entry_payload
+
+        if not update_data(_apply):
+            if over_limit[0]:
+                tab.toast("Preset limit", "Maximum 100 presets reached.", "ERROR")
+            return False
+        push_dashboard_state()
+        tab.toast("Preset saved", f"Saved {pname} (#{cur.name}).", "SUCCESS")
+        return True
+
+    async def nk_preset_load(name_val):
+        nonlocal is_muted, is_deafened, is_streaming, is_camera_on
+        pname = str(name_val or "").strip()
+        entry = load_data().get("presets", {}).get(pname)
+        if not entry or not str(entry.get("guild_id") or "").isdigit() or not str(entry.get("channel_id") or "").isdigit():
+            return
+        old_state = (is_muted, is_deafened, is_streaming, is_camera_on)
+        is_muted = bool(entry.get("muted", False))
+        is_deafened = bool(entry.get("deafened", False))
+        is_streaming = bool(entry.get("streaming", False))
+        is_camera_on = bool(entry.get("camera_on", False))
+        if not await connect(entry["guild_id"], entry["channel_id"]):
+            is_muted, is_deafened, is_streaming, is_camera_on = old_state
+            tab.toast("Preset failed", f"Could not join #{entry.get('channel_name', 'channel')}.", "ERROR")
+            return
+        update_data(lambda d: d["settings"].update({"muted": is_muted, "deafened": is_deafened, "streaming": is_streaming, "camera_on": is_camera_on}))
+        if is_streaming:
+            schedule_primary_stream_start(entry["guild_id"], entry["channel_id"])
+        await sync_voice_state(update_ui=True)
+        if is_mirror_controls:
+            await sync_managed_voice_controls(
                 mute=is_muted,
                 deaf=is_deafened,
                 stream=is_streaming,
                 video=is_camera_on,
             )
-            update_token_table_rows()
-            if joined:
-                channel_name = next(
-                    (
-                        item.get("name")
-                        for item in client.channel_cache.get(str(selected_token_guild_id), [])
-                        if str(item.get("id")) == str(selected_token_channel_id)
-                    ),
-                    selected_token_channel_id,
-                )
-                if client.last_error:
-                    tab.toast("Account connected, destination not saved", client.last_error, "ERROR")
-                else:
-                    tab.toast("Account connected", f"{client.name} joined #{channel_name}.", "SUCCESS")
-            else:
-                tab.toast("Account could not join", client.last_error or "Discord did not confirm the voice join.", "ERROR")
-        finally:
-            ui_refs["destination_join_button"].loading = False
+        tab.toast("Preset loaded", f"Loaded {pname}.", "SUCCESS")
 
-    async def handle_join():
-        join_button.loading = True
-        try:
-            direct_id = (ui_refs["direct_channel_input"].value or "").strip()
-            ch_id = direct_id or selected_item_id(ui_refs["channel_select"].selected_items)
+    def nk_preset_delete(name_val):
+        pname = str(name_val or "").strip()
+        removed = [False]
 
-            if not ch_id or ch_id in ("none", "loading", "error") or not str(ch_id).strip().isdigit():
-                tab.toast("Invalid channel", "Select a voice channel or enter its numeric ID.", "ERROR")
-                return
+        def _apply(d):
+            if pname in d.get("presets", {}):
+                d["presets"].pop(pname, None)
+                removed[0] = True
+                return True
+            return False
 
-            ch_int = int(str(ch_id).strip())
-            guild_id = None
-            ch_name = str(ch_id)
+        if update_data(_apply) and removed[0]:
+            push_dashboard_state()
+            tab.toast("Preset deleted", f"Removed {pname}.", "SUCCESS")
 
-            # 1. Check cached channel
-            channel = bot.get_channel(ch_int)
-            if is_voice_channel(channel):
-                guild_id = str(channel.guild.id)
-                ch_name = channel.name
-
-        # Search cached guilds before using the selected server.
-            if not guild_id:
-                for g in getattr(bot, "guilds", []):
-                    c = g.get_channel(ch_int)
-                    if is_voice_channel(c):
-                        guild_id = str(g.id)
-                        ch_name = c.name
-                        break
-
-        # Fetch a direct ID when the cache misses it.
-            if not guild_id:
-                try:
-                    c = await bot.fetch_channel(ch_int)
-                    if is_voice_channel(c):
-                        guild_id = str(c.guild.id)
-                        ch_name = c.name
-                except Exception:
-                    pass
-
-        # Use the selected guild for uncached channels.
-            if not guild_id and not direct_id:
-                selected_guild = selected_item_id(ui_refs["server_select"].selected_items)
-                if selected_guild not in ("", "none", "loading", "error"):
-                    guild_id = selected_guild
-
-            if not guild_id:
-                tab.toast("Server required", "Select the server that contains this voice channel.", "ERROR")
-                return
-
-            ok = await connect(guild_id, ch_id)
-            if not ok:
-                tab.toast("Join failed", "Nighty could not send the voice join request.", "ERROR")
-                return
-
-            tab.toast("Connecting", f"Joining #{ch_name}...", "INFO")
-            for _ in range(8):
-                await asyncio.sleep(0.5)
-                if await sync_voice_state(update_ui=True):
-                    tab.toast("Connected", f"Joined #{ch_name}", "SUCCESS")
-                    break
-            else:
-                set_managed_target()
-                update_all_ui()
-                tab.toast("Not connected", f"Discord did not confirm the connection to #{ch_name}", "ERROR")
-        except Exception as e:
-            tab.toast("Join error", str(e), "ERROR")
-        finally:
-            join_button.loading = False
-
-    async def handle_leave():
-        leave_button.loading = True
-        try:
-            if await disconnect_from_voice(intentional=True):
-                tab.toast("Disconnected", "Left voice channel", "SUCCESS")
-            else:
-                tab.toast("Not connected", "VC Manager has no active voice connection.", "ERROR")
-        except Exception as e:
-            tab.toast("Disconnect error", str(e), "ERROR")
-        finally:
-            leave_button.loading = False
-
-    async def handle_refresh_list():
-        refresh_list_button.loading = True
-        try:
-            await refresh_server_list(preserve_selection=True)
-            tab.toast("Channels refreshed", "VC Manager loaded the current channel list.", "SUCCESS")
-        except Exception as e:
-            tab.toast("Refresh error", str(e), "ERROR")
-        finally:
-            refresh_list_button.loading = False
-
-    async def handle_mute_toggle(checked):
-        if await update_voice_state(mute=checked):
-            warning = runtime_state.pop("primary_control_save_error", "")
-            tab.toast("Microphone", warning or ("Muted" if is_muted else "Unmuted"), "ERROR" if warning else "SUCCESS")
-        else:
-            tab.toast("Error", "Connect to a voice channel first", "ERROR")
-
-    async def handle_deafen_toggle(checked):
-        if await update_voice_state(deaf=checked):
-            warning = runtime_state.pop("primary_control_save_error", "")
-            tab.toast("Audio", warning or ("Deafened" if is_deafened else "Undeafened"), "ERROR" if warning else "SUCCESS")
-        else:
-            tab.toast("Error", "Connect to a voice channel first", "ERROR")
-
-    async def handle_stream_toggle(checked):
-        if await update_voice_state(stream=checked):
-            warning = runtime_state.pop("primary_control_save_error", "")
-            tab.toast("Screen share", warning or ("Enabled" if is_streaming else "Disabled"), "ERROR" if warning else "SUCCESS")
-        else:
-            tab.toast("Error", "Connect to a voice channel first", "ERROR")
-
-    async def handle_camera_toggle(checked):
-        if await update_voice_state(video=checked):
-            warning = runtime_state.pop("primary_control_save_error", "")
-            tab.toast("Camera", warning or ("Enabled" if is_camera_on else "Disabled"), "ERROR" if warning else "SUCCESS")
-        else:
-            tab.toast("Error", "Connect to a voice channel first", "ERROR")
-
-    async def handle_reconnect_toggle(checked):
-        nonlocal is_auto_reconnect
-        previous_value = is_auto_reconnect
-        is_auto_reconnect = as_bool(checked)
-        data = load_data()
-        data["settings"]["auto_reconnect"] = is_auto_reconnect
-        if not save_data(data):
-            is_auto_reconnect = previous_value
-            reconnect_toggle.checked = previous_value
-            tab.toast("Auto-reconnect not saved", "Nighty could not save this setting. Check its file access, then try again.", "ERROR")
-            return
-        restore_task = runtime_state.get("startup_voice_restore")
-        if not is_auto_reconnect and restore_task and not restore_task.done():
-            restore_task.cancel()
-        elif is_auto_reconnect and data.get("reconnect_channel") and not get_current_voice_channel():
-            safe_create_task(startup_sync())
-        tab.toast("Auto-reconnect", "Enabled" if is_auto_reconnect else "Disabled", "SUCCESS")
-
-    async def handle_alt_reconnect_toggle(checked):
-        nonlocal is_alt_auto_reconnect
-        previous_value = is_alt_auto_reconnect
-        is_alt_auto_reconnect = as_bool(checked)
-        data = load_data()
-        data["settings"]["alt_auto_reconnect"] = is_alt_auto_reconnect
-        if not save_data(data):
-            is_alt_auto_reconnect = previous_value
-            alt_reconnect_toggle.checked = previous_value
-            tab.toast("Setting not saved", "Nighty could not save Alt Auto-Reconnect. Check file permissions.", "ERROR")
-            return
-        if is_alt_auto_reconnect:
-            for client in list(token_clients.values()):
-                if not client._terminal_failure and not client._closing:
-                    if not client._gateway_transport_alive():
-                        client._schedule_reconnect(0)
-                    elif client.desired_channel_id and not client.is_in_vc:
-                        client._schedule_voice_restore(0)
-        else:
-            for client in list(token_clients.values()):
-                if client.reconnect_task and not client.reconnect_task.done():
-                    client.reconnect_task.cancel()
-                if client._restore_task and not client._restore_task.done():
-                    client._restore_task.cancel()
-        tab.toast("Alt Auto-Reconnect", "Enabled" if is_alt_auto_reconnect else "Disabled", "SUCCESS")
-
-    async def handle_lock_channel_toggle(checked):
-        nonlocal is_lock_channel
-        previous_value = is_lock_channel
-        is_lock_channel = as_bool(checked)
-        data = load_data()
-        data["settings"]["lock_channel"] = is_lock_channel
-        if not save_data(data):
-            is_lock_channel = previous_value
-            lock_channel_toggle.checked = previous_value
-            tab.toast("Setting not saved", "Nighty could not save Channel Lock. Check file permissions.", "ERROR")
-            return
-        tab.toast("Channel Lock", "Enabled (anti-move active)" if is_lock_channel else "Disabled", "SUCCESS")
-
-    async def handle_activity_alerts_toggle(checked):
-        nonlocal is_activity_alerts
-        previous_value = is_activity_alerts
-        is_activity_alerts = as_bool(checked)
-        data = load_data()
-        data["settings"]["activity_alerts"] = is_activity_alerts
-        if not save_data(data):
-            is_activity_alerts = previous_value
-            activity_alerts_toggle.checked = previous_value
-            tab.toast("Setting not saved", "Nighty could not save Voice Activity Alerts.", "ERROR")
-            return
-        tab.toast("Voice Activity Alerts", "Enabled" if is_activity_alerts else "Disabled", "SUCCESS")
-
-    async def handle_leave_alone_toggle(checked):
-        nonlocal is_leave_when_alone
-        previous_value = is_leave_when_alone
-        is_leave_when_alone = as_bool(checked)
-        data = load_data()
-        data["settings"]["leave_when_alone"] = is_leave_when_alone
-        if not save_data(data):
-            is_leave_when_alone = previous_value
-            leave_alone_toggle.checked = previous_value
-            tab.toast("Setting not saved", "Nighty could not save Leave when alone. Check its file access.", "ERROR")
-            return
-        tab.toast("Leave when alone", "Enabled" if is_leave_when_alone else "Disabled", "SUCCESS")
-
-    async def handle_follow_toggle(checked):
-        nonlocal is_auto_follow, follow_target_id
-        target = (ui_refs["follow_target_input"].value or "").strip()
-        enabled = as_bool(checked)
-        if enabled and (not target or not target.isdigit()):
-            ui_refs["follow_toggle"].checked = False
-            tab.toast("Error", "Enter a valid numeric Discord User ID to follow", "ERROR")
-            return
-
-        is_auto_follow = enabled
-        follow_target_id = target
-        data = load_data()
-        previous_enabled = bool(data["settings"].get("auto_follow", False))
-        previous_target = str(data["settings"].get("follow_target_id", "") or "")
-        data["settings"]["auto_follow"] = is_auto_follow
-        data["settings"]["follow_target_id"] = follow_target_id
-        if not save_data(data):
-            is_auto_follow = previous_enabled
-            follow_target_id = previous_target
-            follow_toggle.checked = previous_enabled
-            follow_target_input.value = previous_target
-            tab.toast("Setting not saved", "Nighty could not save Auto-follow. Check its file access.", "ERROR")
-            return
-        tab.toast("Auto-follow", "Enabled" if is_auto_follow else "Disabled", "SUCCESS")
-
-    async def handle_follow_target_input(value):
-        nonlocal follow_target_id, is_auto_follow
-        data = load_data()
-        previous_target = str(data["settings"].get("follow_target_id", "") or "")
-        previous_enabled = bool(data["settings"].get("auto_follow", False))
-        follow_target_id = str(value or "").strip()
-        if is_auto_follow and not follow_target_id.isdigit():
-            is_auto_follow = False
-            ui_refs["follow_toggle"].checked = False
-            data["settings"]["auto_follow"] = False
-            tab.toast("Auto-follow disabled", "Enter a numeric Discord user ID.", "INFO")
-        if data["settings"].get("follow_target_id") != follow_target_id:
-            data["settings"]["follow_target_id"] = follow_target_id
-        if not save_data(data):
-            follow_target_id = previous_target
-            is_auto_follow = previous_enabled
-            follow_target_input.value = previous_target
-            follow_toggle.checked = previous_enabled
-            tab.toast("Target not saved", "Nighty could not save the follow target. Check its file access.", "ERROR")
-
-    async def handle_apply_timer():
-        apply_timer_btn.loading = True
-        try:
-            val = pending_timer_minutes
-            data = load_data()
-            data["settings"]["auto_disconnect_minutes"] = val if val > 0 else None
-            if not save_data(data):
-                tab.toast("Timer not saved", "Nighty could not save the disconnect timer. Check its file access.", "ERROR")
-                return
-            await schedule_disconnect(val)
-            tab.toast("Disconnect timer", f"Set to {val} min" if val > 0 else "Disabled", "SUCCESS")
-        except Exception as e:
-            tab.toast("Timer error", str(e), "ERROR")
-        finally:
-            apply_timer_btn.loading = False
-
-    async def update_command_setting(setting_key, checked, label):
-        command_settings = get_slash_response_settings()
-        previous_value = bool(command_settings[setting_key])
-        command_settings[setting_key] = as_bool(checked)
-        if not save_slash_response_settings(command_settings):
-            command_settings[setting_key] = previous_value
-            sync_command_settings_ui(command_settings)
-            tab.toast(
-                "Command setting not saved",
-                "Nighty could not save this setting. Check its file access, then try again.",
-                "ERROR",
-            )
-            return
-        sync_command_settings_ui(command_settings)
-        state = "enabled" if command_settings[setting_key] else "disabled"
-        tab.toast("Command Settings", f"{label} {state}", "SUCCESS")
-
-    async def handle_command_ephemeral_toggle(checked):
-        await update_command_setting("ephemeral", checked, "Ephemeral responses")
-
-    async def handle_command_theme_toggle(checked):
-        await update_command_setting("use_theme", checked, "Nighty V2 theme")
-
-    async def handle_command_detailed_toggle(checked):
-        await update_command_setting("detailed_status", checked, "Detailed status")
-
-    def refresh_preset_items(select_name=None):
-        presets = load_data().get("presets", {})
-        if not presets:
-            ui_refs["preset_select"].items = [{"id": "none", "title": "No presets saved"}]
-            ui_refs["preset_select"].selected_items = ["none"]
-            ui_refs["preset_load_btn"].disabled = True
-            ui_refs["preset_delete_btn"].disabled = True
-            return
-        items = []
-        for p_name, entry in presets.items():
-            ch_name = str(entry.get("channel_name") or "Channel")
-            items.append({"id": p_name, "title": f"{p_name} (#{ch_name})"})
-        ui_refs["preset_select"].items = items
-        ui_refs["preset_load_btn"].disabled = False
-        ui_refs["preset_delete_btn"].disabled = False
-        valid_ids = {item["id"] for item in items}
-        current_sel = select_name or selected_item_id(ui_refs["preset_select"].selected_items)
-        if current_sel in valid_ids:
-            ui_refs["preset_select"].selected_items = [current_sel]
-        else:
-            ui_refs["preset_select"].selected_items = [items[0]["id"]]
-
-    async def handle_preset_save():
-        preset_save_btn.loading = True
-        try:
-            current = get_current_voice_channel()
-            if not current:
-                tab.toast("Not connected", "Join a voice channel through VC Manager first.", "ERROR")
-                return
-            p_name = str(ui_refs["preset_name_input"].value or "").strip()[:32]
-            if not p_name:
-                tab.toast("Name required", "Enter a preset name before saving.", "ERROR")
-                return
-            data = load_data()
-            data.setdefault("presets", {})[p_name] = {
-                "guild_id": str(current.guild.id),
-                "guild_name": str(current.guild.name),
-                "channel_id": str(current.id),
-                "channel_name": str(current.name),
-                "muted": bool(is_muted),
-                "deafened": bool(is_deafened),
-                "streaming": bool(is_streaming),
-                "camera_on": bool(is_camera_on),
-            }
-            if not save_data(data):
-                tab.toast("Preset not saved", "Nighty could not write the preset file.", "ERROR")
-                return
-            ui_refs["preset_name_input"].value = ""
-            refresh_preset_items(select_name=p_name)
-            tab.toast("Preset saved", f"Saved {p_name} for #{current.name}.", "SUCCESS")
-        finally:
-            preset_save_btn.loading = False
-
-    async def handle_preset_load():
-        nonlocal is_muted, is_deafened, is_streaming, is_camera_on
-        preset_load_btn.loading = True
-        try:
-            p_name = selected_item_id(ui_refs["preset_select"].selected_items)
-            if not p_name or p_name == "none":
-                tab.toast("No preset selected", "Save a preset first.", "ERROR")
-                return
-            entry = load_data().get("presets", {}).get(p_name)
-            if not entry:
-                refresh_preset_items()
-                tab.toast("Preset missing", f"Could not find {p_name}.", "ERROR")
-                return
-            is_muted = bool(entry.get("muted", False))
-            is_deafened = bool(entry.get("deafened", False))
-            is_streaming = bool(entry.get("streaming", False))
-            is_camera_on = bool(entry.get("camera_on", False))
-            if not await connect(entry["guild_id"], entry["channel_id"]):
-                tab.toast("Preset failed", f"Could not join #{entry.get('channel_name', 'channel')}.", "ERROR")
-                return
-            data = load_data()
-            data["settings"].update({
-                "muted": is_muted,
-                "deafened": is_deafened,
-                "streaming": is_streaming,
-                "camera_on": is_camera_on,
-            })
-            save_data(data)
-            if is_streaming:
-                schedule_primary_stream_start(entry["guild_id"], entry["channel_id"])
-            await sync_voice_state(update_ui=True)
-            tab.toast("Preset loaded", f"Joined #{entry.get('channel_name', 'channel')} ({p_name}).", "SUCCESS")
-        finally:
-            preset_load_btn.loading = False
-
-    async def handle_preset_delete():
-        preset_delete_btn.loading = True
-        try:
-            p_name = selected_item_id(ui_refs["preset_select"].selected_items)
-            if not p_name or p_name == "none":
-                tab.toast("No preset selected", "Select a preset to delete.", "ERROR")
-                return
-            data = load_data()
-            presets = data.get("presets", {})
-            if p_name not in presets:
-                refresh_preset_items()
-                return
-            presets.pop(p_name, None)
-            if not save_data(data):
-                tab.toast("Delete failed", "Nighty could not update the preset file.", "ERROR")
-                return
-            refresh_preset_items()
-            tab.toast("Preset deleted", f"Removed {p_name}.", "SUCCESS")
-        finally:
-            preset_delete_btn.loading = False
-
-    def handle_open_channel_info():
-        cur = get_current_voice_channel()
-        if not cur:
-            tab.toast("Not connected", "Connect through VC Manager to view channel details.", "INFO")
-            return
-
-        tab.channelinfomodal(
-            channel_name=str(cur.name),
-            guild_name=str(cur.guild.name),
-            channel_id=str(cur.id),
-            bitrate=f"{int((getattr(cur, 'bitrate', 64000) or 64000) / 1000)} kbps",
-            user_limit=str(cur.user_limit) if (getattr(cur, 'user_limit', 0) or 0) > 0 else "Unlimited",
-            rtc_region=str(getattr(cur, 'rtc_region', 'Automatic') or 'Automatic').title(),
-            participants_count=str(len(getattr(cur, "members", []) or [])),
-            onClose=lambda: None
-        )
-
-    def handle_open_history():
-        data = load_data()
-        sessions = get_primary_session_history(include_live=True)
-        live_seconds = (
-            (datetime.now() - connection_start_time).total_seconds()
-            if connection_start_time and is_actually_connected() else 0
-        )
-        total_time = format_duration(data.get("total_vc_time_seconds", 0) + live_seconds)
-
-        def clear_sessions():
-            current_data = load_data()
-            current_data["sessions"] = []
-            if save_data(current_data):
-                tab.toast("History cleared", "VC Manager removed the saved sessions.", "SUCCESS")
-            else:
-                tab.toast("History not cleared", "Nighty could not save the empty session list.", "ERROR")
-
-        tab.sessionhistorymodal(
-            title="Voice Session History",
-            sessions_json=json.dumps(json.dumps(sessions, ensure_ascii=False)),
-            total_vc_time=total_time,
-            onClear=clear_sessions,
-            onClose=lambda: None
-        )
-
-    def handle_open_analytics():
-        stats = compute_voice_analytics()
-        tab.analyticsmodal(
-            analytics_json=json.dumps(json.dumps(stats, ensure_ascii=False)),
-            onClose=lambda: None,
-            allow_outside_click=True,
-        )
-
-    def update_watchlist_sniper_ui():
-        status_node = ui_refs.get("watch_sniper_status")
-        join_btn = ui_refs.get("watch_join_btn")
-        snipe_button = ui_refs.get("snipe_btn")
-        watch_text = f"Watching {len(watchlist_ids)} user{'s' if len(watchlist_ids) != 1 else ''}"
-        if last_watchlist_sighting:
-            watch_text += f" · Last: {last_watchlist_sighting['name']} (#{last_watchlist_sighting['channel_name']})"
-        snipe_text = f"Sniper: #{sniper_target['channel_name']}" if sniper_target else "Sniper: Off"
-        if status_node:
-            status_node.content = f"{watch_text} · {snipe_text}"
-        if join_btn:
-            join_btn.disabled = last_watchlist_sighting is None
-        if snipe_button:
-            snipe_button.label = "Cancel Snipe" if sniper_target else "Snipe VC"
-
-    async def handle_watch_add():
-        raw = str(ui_refs["watch_user_input"].value or "").strip()
-        uid = re.sub(r"\D", "", raw)
-        if not uid:
-            tab.toast("User ID required", "Enter a numeric Discord User ID to watch.", "ERROR")
-            return
-        if uid in watchlist_ids:
-            tab.toast("Already watching", f"User {uid} is already on your watchlist.", "INFO")
-            return
+    def nk_watch_add(raw_uid):
+        uid = re.sub(r"\D", "", str(raw_uid or ""))
+        if not uid or not (17 <= len(uid) <= 20):
+            tab.toast("User ID required", "Enter a 17-20 digit Discord User ID.", "ERROR")
+            return False
+        if uid not in watchlist_ids and len(watchlist_ids) >= 100:
+            tab.toast("Watchlist limit", "Maximum 100 watched users reached.", "ERROR")
+            return False
         watchlist_ids.add(uid)
-        data = load_data()
-        data["watchlist"] = sorted(watchlist_ids)
-        if not save_data(data):
+        update_data(lambda d: d.__setitem__("watchlist", sorted(watchlist_ids)))
+        push_dashboard_state()
+        tab.toast("Watchlist", f"Watching user {uid}.", "SUCCESS")
+        return True
+
+    def nk_watch_remove(raw_uid):
+        uid = re.sub(r"\D", "", str(raw_uid or ""))
+        if uid in watchlist_ids:
             watchlist_ids.discard(uid)
-            tab.toast("Watchlist not saved", "Nighty could not save the watchlist.", "ERROR")
-            return
-        ui_refs["watch_user_input"].value = ""
-        update_watchlist_sniper_ui()
-        tab.toast("Watchlist updated", f"Now watching user {uid}.", "SUCCESS")
+            update_data(lambda d: d.__setitem__("watchlist", sorted(watchlist_ids)))
+            push_dashboard_state()
+            tab.toast("Watchlist", f"Removed {uid}.", "INFO")
 
-    async def handle_watch_remove():
-        raw = str(ui_refs["watch_user_input"].value or "").strip()
-        uid = re.sub(r"\D", "", raw)
-        if not uid:
-            tab.toast("User ID required", "Enter the Discord User ID to remove.", "ERROR")
-            return
-        if uid not in watchlist_ids:
-            tab.toast("Not on watchlist", f"User {uid} is not in your watchlist.", "INFO")
-            return
-        watchlist_ids.discard(uid)
-        data = load_data()
-        data["watchlist"] = sorted(watchlist_ids)
-        save_data(data)
-        ui_refs["watch_user_input"].value = ""
-        update_watchlist_sniper_ui()
-        tab.toast("Watchlist updated", f"Removed user {uid} from watchlist.", "SUCCESS")
-
-    async def handle_watch_join():
+    async def nk_watch_join():
         if not last_watchlist_sighting:
-            tab.toast("No sighting yet", "Wait for a watched user to join a voice channel.", "INFO")
             return
-        target = dict(last_watchlist_sighting)
-        if await connect(target["guild_id"], target["channel_id"]):
+        t = dict(last_watchlist_sighting)
+        if await connect(t["guild_id"], t["channel_id"]):
             await sync_voice_state(update_ui=True)
-            tab.toast("Joining watched user", f"Joining {target['name']} in #{target['channel_name']}.", "SUCCESS")
-        else:
-            tab.toast("Join failed", f"Could not join #{target['channel_name']}.", "ERROR")
+            tab.toast("Joining sighted user", f"Joining {t['name']} in #{t['channel_name']}.", "SUCCESS")
 
-    async def handle_snipe_toggle():
+    async def nk_snipe_toggle(payload):
         nonlocal sniper_target
         if sniper_target:
-            old_name = sniper_target["channel_name"]
+            old = sniper_target["channel_name"]
             sniper_target = None
-            update_watchlist_sniper_ui()
-            tab.toast("Sniper cancelled", f"Stopped sniping #{old_name}.", "INFO")
+            push_dashboard_state()
+            tab.toast("Sniper disarmed", f"Stopped sniping #{old}.", "INFO")
             return
-        direct_id = (ui_refs["direct_channel_input"].value or "").strip()
-        ch_id = direct_id or selected_item_id(ui_refs["channel_select"].selected_items)
-        if not ch_id or not str(ch_id).isdigit():
-            tab.toast("Select a channel", "Pick a voice channel or enter its ID first.", "ERROR")
+        payload = payload if isinstance(payload, dict) else {}
+        cid = extract_channel_id(payload.get("direct")) or str(payload.get("channel_id") or selected_channel_id or "").strip()
+        if not cid.isdigit():
+            tab.toast("Select a channel", "Choose a voice channel or paste its ID first.", "ERROR")
             return
-        ch = bot.get_channel(int(ch_id))
+        ch = bot.get_channel(int(cid))
         if not is_voice_channel(ch):
-            tab.toast("Invalid channel", "Select an accessible voice channel to snipe.", "ERROR")
+            tab.toast("Invalid channel", "Select an accessible voice channel.", "ERROR")
             return
         limit = int(getattr(ch, "user_limit", 0) or 0)
-        members_now = len(getattr(ch, "members", []) or [])
-        if limit == 0 or members_now < limit:
+        cnt = len(get_channel_participant_entries(ch)[0])
+        if limit == 0 or cnt < limit:
             if await connect(ch.guild.id, ch.id):
                 await sync_voice_state(update_ui=True)
-                tab.toast("Slot already open", f"Joined #{ch.name} right away.", "SUCCESS")
-            else:
-                tab.toast("Join failed", f"Could not join #{ch.name}.", "ERROR")
+                tab.toast("Slot open", f"Joined #{ch.name} right away.", "SUCCESS")
             return
-        sniper_target = {
-            "guild_id": str(ch.guild.id),
-            "channel_id": str(ch.id),
-            "channel_name": str(ch.name),
-        }
-        update_watchlist_sniper_ui()
-        tab.toast("Sniper armed", f"Waiting for an open slot in #{ch.name} ({members_now}/{limit}).", "SUCCESS")
+        sniper_target = {"guild_id": str(ch.guild.id), "channel_id": str(ch.id), "channel_name": str(ch.name)}
+        push_dashboard_state()
+        tab.toast("Sniper armed", f"Waiting for an open slot in #{ch.name} ({cnt}/{limit}).", "SUCCESS")
 
-    async def apply_channel_status(status, clear=False):
-        button = clear_channel_status_btn if clear else set_channel_status_btn
-        button.loading = True
+    _token_import_busy = [False]
+
+    async def nk_add_token(payload):
+        def reply_form(msg, err=True, clear=False):
+            nk_send("vc_tok_add", {"type": "tok_form", "message": msg, "error": err, "clear": clear})
+
+        if _token_import_busy[0]:
+            reply_form("Another token operation is already in progress. Wait a moment.")
+            return
+        _token_import_busy[0] = True
         try:
-            cur = get_current_voice_channel()
-            if not cur:
-                tab.toast("Error", "Connect through VC Manager first", "ERROR")
-                return
-            if not can_set_voice_channel_status(cur):
-                tab.toast("Permission denied", "You cannot set this voice channel's status", "ERROR")
-                update_all_ui()
-                return
-
-            success, result = await set_voice_channel_status(cur, status)
-            if success:
-                ui_refs["voice_status_input"].value = result
-                ui_refs["voice_status_hint"].content = (
-                    "VC Manager cleared the channel status."
-                    if not result
-                    else "VC Manager updated the channel status."
-                )
-                tab.toast(
-                    "Channel Status",
-                    "Cleared" if not result else "Updated",
-                    "SUCCESS"
-                )
-            else:
-                tab.toast("Channel Status", result, "ERROR")
-        except Exception as e:
-            print(f"[VC Manager] Could not apply voice channel status: {e}", type_="ERROR")
-            tab.toast("Channel Status", "Nighty could not update the channel status.", "ERROR")
-        finally:
-            button.loading = False
-
-    async def handle_set_channel_status():
-        await apply_channel_status(ui_refs["voice_status_input"].value or "")
-
-    async def handle_clear_channel_status():
-        await apply_channel_status("", clear=True)
-
-    def form_input_text(value):
-        if isinstance(value, dict):
-            value = value.get("value", "")
-        elif isinstance(value, (list, tuple)):
-            value = value[0] if value else ""
-        return str(value or "")
-
-    async def handle_add_token(payload=None, *_args, **_kwargs):
-        account_saved = False
-        form_error = ""
-        request_id = ""
-        should_finish = True
-        try:
-            callback_data = payload if isinstance(payload, dict) else {}
-            if isinstance(payload, str):
-                try:
-                    parsed_payload = json.loads(payload)
-                    if isinstance(parsed_payload, dict):
-                        callback_data = parsed_payload
-                except (TypeError, ValueError, json.JSONDecodeError):
-                    callback_data = {}
-            request_id = str(callback_data.get("request_id") or "")
-            now = time.monotonic()
-            for old_request_id, created_at in list(token_add_requests.items()):
-                if now - created_at > 300:
-                    token_add_requests.pop(old_request_id, None)
-            if request_id and request_id in token_add_requests:
-                should_finish = False
-                return
-            if request_id:
-                token_add_requests[request_id] = now
-            token_value = form_input_text(callback_data.get("token"))
-            name_value = form_input_text(callback_data.get("name"))
-            tok = clean_token_input(token_value)
-            if tok.lower().startswith(("bot ", "bearer ")):
-                form_error = "Paste a Discord user token without a Bot or Bearer prefix."
-                tab.toast("Invalid token format", form_error, "ERROR")
-                return
+            payload = payload if isinstance(payload, dict) else {}
+            tok = clean_token_input(payload.get("token"))
+            label_in = str(payload.get("name") or "").strip()[:64]
+            plat = str(payload.get("platform") or "desktop").strip().lower()
+            if plat not in ("desktop", "web", "mobile"):
+                plat = "desktop"
 
             if not tok:
-                form_error = "Paste the account token before pressing Add Account."
-                tab.toast("Token missing", form_error, "ERROR")
+                reply_form("Paste a Discord user token first.")
                 return
-            if any(character.isspace() or ord(character) < 32 or ord(character) > 126 for character in tok):
-                form_error = "Copy the raw token without spaces, quotes, or labels."
-                tab.toast("Invalid characters", form_error, "ERROR")
+            if len(tok) > 256 or tok.lower().startswith(("bot ", "bearer ")) or any(c.isspace() or ord(c) < 32 or ord(c) > 126 for c in tok):
+                reply_form("Invalid token format. Paste the raw user token only.")
                 return
-
             data = load_tokens()
             if data.get("_load_error"):
-                form_error = data["_load_error"]
-                tab.toast("Token file is broken", form_error, "ERROR")
+                reply_form(data["_load_error"])
                 return
-            if any(isinstance(item, dict) and str(item.get("token", "")).strip() == tok for item in data.get("tokens", [])):
-                form_error = "Managed Accounts already contains this token."
-                tab.toast("Account already added", form_error, "ERROR")
+            if len(data.get("tokens", [])) >= 100:
+                reply_form("Managed Accounts limit (100) reached. Remove an unused account first.")
                 return
-
-            # Verify token with Discord before saving so invalid tokens never pollute storage.
-            verified, user_info, verify_error = await verify_discord_token(tok)
-            if not verified:
-                form_error = verify_error
-                tab.toast("Token rejected", verify_error, "ERROR")
+            if any(isinstance(i, dict) and str(i.get("token", "")).strip() == tok for i in data.get("tokens", [])):
+                reply_form("Managed Accounts already contains this token.")
                 return
 
-            verified_user_id = str(user_info.get("id") or "")
-            primary_id = str(getattr(getattr(bot, "user", None), "id", "") or "")
-            if verified_user_id and primary_id and verified_user_id == primary_id:
-                form_error = "This token belongs to your active Nighty account."
-                tab.toast("Primary account", form_error, "ERROR")
-                return
-            if verified_user_id and any(
-                getattr(existing, "user_id", None) == verified_user_id
-                for existing in token_clients.values()
-            ):
-                form_error = "This Discord account is already in Managed Accounts."
-                tab.toast("Account already added", form_error, "ERROR")
+            vendor_id = str(uuid.uuid4())
+            ok, uinfo, verr = await verify_discord_token(tok, platform=plat, device_vendor_id=vendor_id)
+            if not ok:
+                reply_form(verr)
+                tab.toast("Token rejected", verr, "ERROR")
                 return
 
-            discord_name = str(user_info.get("global_name") or user_info.get("username") or "").strip()
-            name = name_value.strip() or discord_name or f"Token #{len(token_clients)+1}"
+            uid = str(uinfo.get("id") or "")
+            prim_id = str(getattr(getattr(bot, "user", None), "id", "") or "")
+            if uid and prim_id and uid == prim_id:
+                reply_form("That token belongs to your active Nighty primary account.")
+                return
+            if uid and any(getattr(c, "user_id", None) == uid for c in token_clients.values()):
+                reply_form("That Discord account is already in Managed Accounts.")
+                return
+
+            dname = str(uinfo.get("global_name") or uinfo.get("username") or "").strip()
+            name = (label_in or dname or f"Account #{len(token_clients) + 1}")[:64]
             new_id = str(uuid.uuid4())
-            data["tokens"].append({
-                "id": new_id,
-                "token": tok,
-                "name": name,
-                "user_id": verified_user_id,
-                "preferred_guild_id": "",
-                "preferred_channel_id": "",
-                "stay_connected": False,
-            })
-            if not save_tokens(data):
-                form_error = f"Nighty could not write {TOKENS_DATA_PATH.name}. Check folder permissions."
-                tab.toast("Could not save account", form_error, "ERROR")
-                return
-            account_saved = True
-
-            client = GatewayVoiceClient(tok, name=name, record_id=new_id)
-            client.user_id = verified_user_id or None
-            avatar_hash = str(user_info.get("avatar") or "")
-            if verified_user_id and avatar_hash:
-                ext = "gif" if avatar_hash.startswith("a_") else "png"
-                client.avatar_url = f"https://cdn.discordapp.com/avatars/{verified_user_id}/{avatar_hash}.{ext}?size=64"
-            elif verified_user_id:
-                client.avatar_url = f"https://cdn.discordapp.com/embed/avatars/{(int(verified_user_id) >> 22) % 6}.png"
-            token_clients[new_id] = client
-            started = await client.start_gateway()
-            if started:
-                for _ in range(80):
-                    if client._gateway_ready.is_set() and client.ws and not client.ws.closed:
-                        break
-                    if client._terminal_failure or (client.ws and client.ws.closed):
-                        break
-                    await asyncio.sleep(0.1)
-
-            refresh_destination_account_items(preserve_selection=True)
-            update_token_table_rows()
-            if client._gateway_ready.is_set():
-                tab.toast("Account added", f"{name} signed in and is ready.", "SUCCESS")
-            elif client._gateway_transport_alive() and not client._terminal_failure:
-                tab.toast("Account saved", f"{name} is signing in. Status updates when Discord responds.", "INFO")
-            else:
-                form_error = client.last_error or "Discord did not accept the gateway session."
-                tab.toast("Account saved, login failed", form_error, "ERROR")
-        except Exception as e:
-            print(f"[VC Manager] Could not add managed account: {sanitize_log_text(e)}", type_="ERROR")
-            form_error = f"Failed to add account ({type(e).__name__}). Check the Nighty console."
-            tab.toast("Account could not be added", form_error, "ERROR")
-        finally:
-            if should_finish:
-                evaluate_js(
-                    f"if (window.VCManagerTokenForm) "
-                    f"window.VCManagerTokenForm.finish({json.dumps(token_form_id)}, {json.dumps(account_saved)}, {json.dumps(form_error)});"
-                )
-
-    async def handle_conn_all_tokens():
-        conn_all_btn.loading = True
-        try:
-            clients = list(token_clients.items())
-            if not clients:
-                tab.toast("No managed accounts", "Add at least one account before pressing Join All.", "ERROR")
-                return
-
-            join_jobs = []
-            join_clients = []
-            failures = []
-            for token_id, client in clients:
-                guild_id, channel_id, _ = resolve_token_join_destination(token_id)
-                if not guild_id or not channel_id:
-                    failures.append((
-                        client.name,
-                        "Choose this account's server and voice channel in Account Destination. "
-                        "No active or saved managed destination is available.",
-                    ))
-                    continue
-                join_clients.append(client)
-                join_jobs.append(client.join_vc(
-                    guild_id,
-                    channel_id,
-                    mute=bulk_voice_state["mute"],
-                    deaf=bulk_voice_state["deaf"],
-                    stream=bulk_voice_state["stream"],
-                    video=bulk_voice_state["video"],
-                ))
-
-            results = await asyncio.gather(*join_jobs, return_exceptions=True) if join_jobs else []
-            connected = 0
-            save_warnings = []
-            for client, result in zip(join_clients, results):
-                if result is True:
-                    connected += 1
-                    if client.last_error:
-                        save_warnings.append((client.name, client.last_error))
-                    continue
-                if isinstance(result, Exception):
-                    print(f"[VC Manager] Join All failed for {client.name}: {result}", type_="ERROR")
-                    client._set_status("Join failed", f"VC Manager stopped while joining this account: {type(result).__name__}. Check the Nighty console for the full error.")
-                failures.append((client.name, client.last_error or "Discord did not confirm the voice join."))
-
-            update_token_table_rows()
-            if connected == len(clients) and save_warnings:
-                warning_name, warning_text = save_warnings[0]
-                tab.toast("Accounts connected, destination not saved", f"{warning_name}: {warning_text}", "ERROR")
-            elif connected == len(clients):
-                tab.toast("Accounts connected", f"All {connected} managed accounts joined their saved destinations.", "SUCCESS")
-            else:
-                first_name, first_error = failures[0]
-                remaining = len(failures) - 1
-                suffix = f" Check Managed Accounts for {remaining} more error{'s' if remaining != 1 else ''}." if remaining else ""
-                if connected:
-                    tab.toast(
-                        "Some accounts did not join",
-                        f"{connected} of {len(clients)} joined. {first_name}: {first_error}{suffix}",
-                        "ERROR"
-                    )
-                else:
-                    tab.toast(
-                        "No accounts joined",
-                        f"{first_name}: {first_error}{suffix}",
-                        "ERROR"
-                    )
-        except Exception as e:
-            print(f"[VC Manager] Join All stopped: {e}", type_="ERROR")
-            tab.toast("Join All stopped", f"VC Manager could not finish the request: {type(e).__name__}. No saved accounts were removed.", "ERROR")
-        finally:
-            conn_all_btn.loading = False
-
-    async def handle_apply_all_controls():
-        apply_all_controls_btn.loading = True
-        try:
-            connected_clients = [client for client in token_clients.values() if client.is_in_vc]
-            if not connected_clients:
-                tab.toast("No connected accounts", "Join at least one managed account before applying controls.", "ERROR")
-                return
-            requested = dict(bulk_voice_state)
-            results = await asyncio.gather(
-                *(client.set_voice_controls(**requested) for client in connected_clients),
-                return_exceptions=True,
-            )
-            updated = sum(result is True for result in results)
-            update_token_table_rows()
-            if updated == len(connected_clients):
-                tab.toast("Controls applied", f"Updated {updated} connected account{'s' if updated != 1 else ''}.", "SUCCESS")
-            else:
-                failed_client = next(
-                    (
-                        client for client, result in zip(connected_clients, results)
-                        if result is not True
-                    ),
-                    None,
-                )
-                failure_text = (
-                    failed_client.last_error
-                    if failed_client and failed_client.last_error
-                    else "Discord rejected one or more voice-control updates."
-                )
-                tab.toast(
-                    "Some controls were not applied",
-                    f"Updated {updated} of {len(connected_clients)} accounts. {failure_text}",
-                    "ERROR",
-                )
-        except Exception as error:
-            print(f"[VC Manager] Apply Controls stopped: {error}", type_="ERROR")
-            tab.toast("Apply Controls stopped", f"VC Manager could not finish the request: {type(error).__name__}.", "ERROR")
-        finally:
-            apply_all_controls_btn.loading = False
-
-    async def handle_check_all_tokens():
-        check_all_tokens_btn.loading = True
-        try:
-            clients = list(token_clients.values())
-            if not clients:
-                tab.toast("No managed accounts", "Add at least one account before checking tokens.", "ERROR")
-                return
-            healthy = 0
-            flagged = 0
-            for idx, client in enumerate(clients):
-                if idx > 0:
-                    await asyncio.sleep(0.35)
-                ok, user_info, err = await verify_discord_token(client.token)
-                if ok:
-                    healthy += 1
-                    client._terminal_failure = False
-                    if user_info and user_info.get("id"):
-                        client.user_id = str(user_info["id"])
-                    if not client.is_in_vc and client.status in ("Token rejected", "Request blocked", "Request failed"):
-                        client._set_status("Ready", "")
-                else:
-                    flagged += 1
-                    if "rejected this token" in err.lower():
-                        client._terminal_failure = True
-                        client._set_status("Token rejected", err)
-                    else:
-                        client._set_status("Check failed", err)
-            update_token_table_rows()
-            if flagged == 0:
-                tab.toast("All tokens healthy", f"Verified {healthy} of {len(clients)} accounts.", "SUCCESS")
-            else:
-                tab.toast(
-                    "Token check finished",
-                    f"{healthy} healthy, {flagged} flagged. Check Managed Accounts for details.",
-                    "ERROR",
-                )
-        finally:
-            check_all_tokens_btn.loading = False
-
-    async def handle_bulk_import_tokens(payload=None, *_args, **_kwargs):
-        request_id = ""
-        should_finish = True
-        added = 0
-        skipped = 0
-        status_msg = ""
-        is_error = False
-        try:
-            callback_data = payload if isinstance(payload, dict) else {}
-            if isinstance(payload, str):
-                try:
-                    parsed = json.loads(payload)
-                    if isinstance(parsed, dict):
-                        callback_data = parsed
-                except (TypeError, ValueError, json.JSONDecodeError):
-                    callback_data = {}
-            request_id = str(callback_data.get("request_id") or "")
-            now = time.monotonic()
-            for old_id, ts in list(bulk_import_requests.items()):
-                if now - ts > 300:
-                    bulk_import_requests.pop(old_id, None)
-            if request_id and request_id in bulk_import_requests:
-                should_finish = False
-                return
-            if request_id:
-                bulk_import_requests[request_id] = now
-
-            raw_lines = str(callback_data.get("lines") or "").splitlines()
-            entries = []
-            for raw_line in raw_lines:
-                line = raw_line.strip()
-                if not line:
-                    continue
-                label = ""
-                candidate = line
-                if ":" in line and not line.lower().startswith("authorization:"):
-                    left, right = line.split(":", 1)
-                    if "." in right and len(right.strip()) >= 20:
-                        label = left.strip()
-                        candidate = right
-                tok = clean_token_input(candidate)
-                if not tok or tok.lower().startswith(("bot ", "bearer ")) or any(
-                    ch.isspace() or ord(ch) < 32 or ord(ch) > 126 for ch in tok
-                ):
-                    skipped += 1
-                    continue
-                entries.append((label, tok))
-
-            if not entries:
-                status_msg = "No valid token lines found."
-                is_error = True
-                tab.toast("Bulk import", status_msg, "ERROR")
-                return
-
-            data = load_tokens()
-            if data.get("_load_error"):
-                status_msg = data["_load_error"]
-                is_error = True
-                tab.toast("Token file is broken", status_msg, "ERROR")
-                return
-
-            existing_tokens = {
-                str(item.get("token", "")).strip()
-                for item in data.get("tokens", [])
-                if isinstance(item, dict)
-            }
-            existing_user_ids = {
-                str(getattr(c, "user_id", "") or "")
-                for c in token_clients.values()
-                if getattr(c, "user_id", None)
-            }
-            primary_id = str(getattr(getattr(bot, "user", None), "id", "") or "")
-            new_clients = []
-
-            for idx, (label, tok) in enumerate(entries):
-                if tok in existing_tokens:
-                    skipped += 1
-                    continue
-                if idx > 0:
-                    await asyncio.sleep(0.35)
-                ok, user_info, _ = await verify_discord_token(tok)
-                if not ok or not user_info:
-                    skipped += 1
-                    continue
-                uid = str(user_info.get("id") or "")
-                if (uid and uid == primary_id) or (uid and uid in existing_user_ids):
-                    skipped += 1
-                    continue
-                discord_name = str(user_info.get("global_name") or user_info.get("username") or "").strip()
-                name = label or discord_name or f"Token #{len(token_clients) + added + 1}"
-                new_id = str(uuid.uuid4())
-                data["tokens"].append({
+            with file_lock:
+                fresh = load_tokens()
+                if fresh.get("_load_error"):
+                    reply_form(fresh["_load_error"])
+                    return
+                if any(isinstance(i, dict) and str(i.get("token", "")).strip() == tok for i in fresh.get("tokens", [])):
+                    reply_form("Managed Accounts already contains this token.")
+                    return
+                fresh["tokens"].append({
                     "id": new_id,
                     "token": tok,
                     "name": name,
                     "user_id": uid,
+                    "platform": plat,
+                    "presence_status": "online",
+                    "device_vendor_id": vendor_id,
                     "preferred_guild_id": "",
                     "preferred_channel_id": "",
                     "stay_connected": False,
                 })
-                existing_tokens.add(tok)
-                if uid:
-                    existing_user_ids.add(uid)
-                client = GatewayVoiceClient(tok, name=name, record_id=new_id)
-                client.user_id = uid or None
-                avatar_hash = str(user_info.get("avatar") or "")
-                if uid and avatar_hash:
-                    ext = "gif" if avatar_hash.startswith("a_") else "png"
-                    client.avatar_url = f"https://cdn.discordapp.com/avatars/{uid}/{avatar_hash}.{ext}?size=64"
-                elif uid:
-                    client.avatar_url = f"https://cdn.discordapp.com/embed/avatars/{(int(uid) >> 22) % 6}.png"
-                token_clients[new_id] = client
-                new_clients.append(client)
-                added += 1
-
-            if added > 0:
-                if not save_tokens(data):
-                    status_msg = "Verified tokens could not be saved. Check JSON folder permissions."
-                    is_error = True
-                    tab.toast("Bulk import failed", status_msg, "ERROR")
+                if not save_tokens(fresh):
+                    reply_form("Could not write vc_manager_tokens.json. Check permissions.")
                     return
-                for client in new_clients:
-                    safe_create_task(client.start_gateway())
-                refresh_destination_account_items(preserve_selection=True)
-                update_token_table_rows()
 
-            status_msg = f"Imported {added} account{'s' if added != 1 else ''}" + (
-                f", skipped {skipped}." if skipped else "."
-            )
-            is_error = added == 0
-            tab.toast("Bulk import", status_msg, "ERROR" if is_error else "SUCCESS")
-        except Exception as e:
-            print(f"[VC Manager] Bulk import failed: {sanitize_log_text(e)}", type_="ERROR")
-            status_msg = f"Bulk import failed ({type(e).__name__})."
-            is_error = True
-            tab.toast("Bulk import failed", status_msg, "ERROR")
+            client = GatewayVoiceClient(tok, name=name, record_id=new_id, platform=plat, presence_status="online", device_vendor_id=vendor_id)
+            client.user_id = uid or None
+            av_hash = str(uinfo.get("avatar") or "")
+            if uid and av_hash:
+                ext = "gif" if av_hash.startswith("a_") else "png"
+                client.avatar_url = f"https://cdn.discordapp.com/avatars/{uid}/{av_hash}.{ext}?size=64"
+            elif uid:
+                client.avatar_url = f"https://cdn.discordapp.com/embed/avatars/{(int(uid) >> 22) % 6}.png"
+            token_clients[new_id] = client
+            safe_create_task(client.start_gateway())
+            push_dashboard_state()
+            reply_form(f"Added {name} ({plat}). Connecting gateway...", err=False, clear=True)
+            tab.toast("Account added", f"{name} verified and starting gateway.", "SUCCESS")
+        except Exception as err:
+            print(f"[VC Manager] Add token error: {sanitize_log_text(err)}", type_="ERROR")
+            reply_form("Unexpected error while adding this token. Check the Nighty console.")
         finally:
-            if should_finish:
-                evaluate_js(
-                    f"if (window.VCManagerBulkImport) "
-                    f"window.VCManagerBulkImport.finish({json.dumps(bulk_import_form_id)}, {json.dumps(added > 0)}, {json.dumps(status_msg)}, {json.dumps(is_error)});"
-                )
+            _token_import_busy[0] = False
 
-    async def handle_disc_all_tokens():
-        disc_all_btn.loading = True
+    async def nk_bulk_import(raw_text):
+        def reply_bulk(msg, err=True, clear=False):
+            nk_send("vc_tok_add", {"type": "bulk_form", "message": msg, "error": err, "clear": clear})
+
+        if _token_import_busy[0]:
+            reply_bulk("Another token operation is already in progress. Wait a moment.")
+            return
+        _token_import_busy[0] = True
         try:
-            connected_clients = [client for client in token_clients.values() if client.is_in_vc or client.desired_channel_id]
-            if not connected_clients:
-                tab.toast("Nothing to disconnect", "No managed account is connected or waiting to join.", "ERROR")
+            lines = [ln.strip() for ln in str(raw_text or "").splitlines() if ln.strip()]
+            if not lines:
+                reply_bulk("Paste at least one token.")
                 return
-            results = await asyncio.gather(
-                *(client.leave_vc() for client in connected_clients),
-                return_exceptions=True
-            )
-            count = sum(result is True for result in results)
-            save_warnings = [client.last_error for client in connected_clients if client.last_error]
-
-            update_token_table_rows()
-            if count == len(connected_clients) and not save_warnings:
-                tab.toast("Accounts disconnected", f"Disconnected {count} managed account{'s' if count != 1 else ''}.", "SUCCESS")
-            elif count == len(connected_clients):
-                tab.toast(
-                    "Accounts left, but settings were not saved",
-                    "Nighty could not save one or more Leave actions. Fix the scripts JSON folder permissions before restarting Nighty.",
-                    "ERROR",
-                )
-            else:
-                tab.toast("Some accounts stayed connected", f"Disconnected {count} of {len(connected_clients)} accounts. Check Managed Accounts for errors.", "ERROR")
-        except Exception as e:
-            print(f"[VC Manager] Leave All stopped: {e}", type_="ERROR")
-            tab.toast("Leave All stopped", f"VC Manager could not finish the request: {type(e).__name__}. Check Managed Accounts to see which accounts are still connected.", "ERROR")
-        finally:
-            disc_all_btn.loading = False
-
-    def handle_token_history(row_id):
-        row_id_str = str(row_id or "")
-        saved_item = get_saved_token_item(row_id_str) or {}
-        client = token_clients.get(row_id_str)
-        sessions = [
-            dict(session) for session in saved_item.get("sessions", [])
-            if isinstance(session, dict)
-        ]
-        try:
-            total_seconds = max(0.0, float(saved_item.get("total_vc_time_seconds", 0) or 0))
-        except (TypeError, ValueError):
-            total_seconds = 0.0
-        if client and client.voice_session_started_at:
-            live_seconds = max(0.0, (datetime.now() - client.voice_session_started_at).total_seconds())
-            guild_name, channel_name = client._voice_target_names(
-                client.voice_session_guild_id,
-                client.voice_session_channel_id,
-            )
-            sessions.append({
-                "guild_id": client.voice_session_guild_id,
-                "guild_name": guild_name,
-                "channel_id": client.voice_session_channel_id,
-                "channel_name": channel_name,
-                "start_time": client.voice_session_started_at.isoformat(),
-                "duration_seconds": live_seconds,
-                "reason": "Active",
-            })
-            total_seconds += live_seconds
-
-        account_name = str(
-            (client.name if client else None)
-            or saved_item.get("label")
-            or saved_item.get("name")
-            or "Managed Account"
-        )
-
-        def clear_token_sessions():
-            if update_saved_token(row_id_str, sessions=[], total_vc_time_seconds=0.0):
-                tab.toast("Session logs cleared", f"Cleared saved sessions for {account_name}.", "SUCCESS")
-            else:
-                tab.toast("Could not clear logs", "Nighty could not update the managed-account data file.", "ERROR")
-
-        tab.sessionhistorymodal(
-            title=f"{account_name} Sessions",
-            sessions_json=json.dumps(json.dumps(sessions, ensure_ascii=False)),
-            total_vc_time=format_duration(total_seconds),
-            onClear=clear_token_sessions,
-            onClose=lambda: None,
-        )
-
-    def handle_token_action(payload):
-        try:
-            action_data = json.loads(payload) if isinstance(payload, str) else payload
-        except (TypeError, ValueError, json.JSONDecodeError):
-            action_data = {"id": str(payload), "action": "account"}
-        if not isinstance(action_data, dict):
-            action_data = {"id": str(payload), "action": "account"}
-
-        row_id = str(action_data.get("id") or "")
-        action = str(action_data.get("action") or "account").lower()
-        if not row_id:
-            print("[VC Manager] Managed Accounts sent an action without an account ID.", type_="ERROR")
-            tab.toast("Account action failed", "Refresh the VC Manager page and try again.", "ERROR")
-            return
-        if action == "account":
-            handle_token_connection(row_id, "connection")
-            return
-        if action in {"join", "leave", "connection"}:
-            handle_token_connection(row_id, action)
-            return
-        if action == "remove":
-            handle_token_remove(row_id)
-            return
-        if action == "copy-token":
-            handle_token_copy(row_id)
-            return
-        if action == "reconnect":
-            async def reconnect_single():
-                client = token_clients.get(row_id)
-                if not client:
-                    tab.toast("Account unavailable", "Refresh Managed Accounts and try again.", "ERROR")
-                    return
-                tab.toast("Reconnecting", f"Resetting gateway for {client.name}...", "INFO")
-                ok = await client.force_reconnect()
-                update_token_table_rows()
-                if ok:
-                    tab.toast("Reconnected", f"{client.name} opened a fresh gateway session.", "SUCCESS")
-                else:
-                    tab.toast("Reconnect failed", client.last_error or "Could not open gateway.", "ERROR")
-            safe_create_task(reconnect_single())
-            return
-        if action == "logs":
-            handle_token_history(row_id)
-            return
-
-        control_map = {
-            "mute": ("is_muted", "mute", "Mute"),
-            "deaf": ("is_deafened", "deaf", "Deafen"),
-            "stream": ("desired_streaming", "stream", "Stream"),
-            "video": ("is_camera_on", "video", "Camera"),
-        }
-        control = control_map.get(action)
-        if not control:
-            tab.toast("Unknown control", "Refresh the VC Manager page and try again.", "ERROR")
-            return
-
-        async def update_token_control():
-            client = token_clients.get(row_id)
-            if not client or not client.is_in_vc:
-                tab.toast(
-                    "Account is not connected",
-                    "Join this managed account to a voice channel first.",
-                    "ERROR",
-                )
-                update_token_table_rows()
+            if len(lines) > 50:
+                reply_bulk("Bulk import supports up to 50 tokens per batch.")
                 return
-
-            attribute, argument, label = control
-            enabled = not bool(getattr(client, attribute, False))
-            result = await client.set_voice_controls(**{argument: enabled})
-            update_token_table_rows()
-            if result:
-                state_text = "enabled" if enabled else "disabled"
-                if client.last_error:
-                    tab.toast(f"{label} changed but not saved", client.last_error, "ERROR")
-                else:
-                    tab.toast(
-                        f"{label} {state_text}",
-                        f"{client.name} now uses this setting.",
-                        "SUCCESS",
-                    )
-            else:
-                tab.toast(
-                    f"Could not update {label.lower()}",
-                    client.last_error or "Discord rejected the voice control update.",
-                    "ERROR",
-                )
-
-        safe_create_task(update_token_control())
-
-    def handle_token_connection(row_id, requested_action="connection"):
-        row_id_str = str(row_id)
-        requested_action = str(requested_action or "connection").lower()
-
-        async def update_connection():
-            client = token_clients.get(row_id_str)
-            try:
-                if not client:
-                    print(
-                        f"[VC Manager] Managed account action used an unknown record ID: {row_id_str}",
-                        type_="ERROR",
-                    )
-                    tab.toast(
-                        "Account is not ready",
-                        "Refresh Managed Accounts. If it still does not load, remove it and add a fresh token.",
-                        "ERROR",
-                    )
-                    return
-
-                should_leave = requested_action == "leave" or (
-                    requested_action == "connection" and client.is_in_vc
-                )
-                if should_leave:
-                    if not client.is_in_vc and not client.desired_channel_id:
-                        tab.toast("Account is not connected", f"{client.name} is already out of voice.", "ERROR")
-                        return
-                    if await client.leave_vc():
-                        if client.last_error:
-                            tab.toast("Account left, but was not saved", client.last_error, "ERROR")
-                        else:
-                            tab.toast(
-                                "Account disconnected",
-                                f"{client.name} left the voice channel and remains saved.",
-                                "SUCCESS",
-                            )
-                    else:
-                        tab.toast(
-                            "Disconnect failed",
-                            client.last_error or "Discord did not accept the leave request.",
-                            "ERROR",
-                        )
-                    return
-
-                if client.is_in_vc:
-                    tab.toast("Account is already connected", f"{client.name} is already in voice.", "ERROR")
-                    return
-
-                target_guild_id, target_channel_id, _ = resolve_token_join_destination(row_id_str)
-                if not target_guild_id or not target_channel_id:
-                    client._set_status(
-                        "Destination required",
-                        "Choose this account's server and voice channel in Account Destination. "
-                        "No active or saved managed destination is available.",
-                    )
-                    tab.toast("Destination required", client.last_error, "ERROR")
-                    return
-
-                joined = await client.join_vc(
-                    target_guild_id,
-                    target_channel_id,
-                    mute=is_muted,
-                    deaf=is_deafened,
-                    stream=is_streaming,
-                    video=is_camera_on,
-                )
-                if joined:
-                    channel_name = target_channel_id
-                    for channel_item in client.channel_cache.get(target_guild_id, []):
-                        if str(channel_item.get("id")) == target_channel_id:
-                            channel_name = channel_item.get("name") or target_channel_id
-                            break
-                    if client.last_error:
-                        tab.toast("Account connected, destination not saved", client.last_error, "ERROR")
-                    else:
-                        tab.toast(
-                            "Account connected",
-                            f"{client.name} joined #{channel_name} with the current voice controls.",
-                            "SUCCESS",
-                        )
-                else:
-                    error_text = client.last_error or "Discord did not confirm the voice join."
-                    print(
-                        f"[VC Manager] Join failed for {client.name} (record {row_id_str[:8]}): {error_text}",
-                        type_="ERROR",
-                    )
-                    tab.toast("Account could not join", error_text, "ERROR")
-            except Exception as error:
-                account_name = client.name if client else f"record {row_id_str[:8]}"
-                print(
-                    f"[VC Manager] Join action crashed for {account_name}: "
-                    f"{type(error).__name__}: {error}",
-                    type_="ERROR",
-                )
-                if client:
-                    client._set_status(
-                        "Join failed",
-                        f"VC Manager hit {type(error).__name__} while joining this account. "
-                        "Check the Nighty console for the technical error.",
-                    )
-                tab.toast(
-                    "Account could not join",
-                    f"VC Manager hit {type(error).__name__}. Check the Nighty console for the full error.",
-                    "ERROR",
-                )
-            finally:
-                update_token_table_rows()
-
-        safe_create_task(update_connection())
-
-    def handle_token_remove(row_id):
-        row_id_str = str(row_id)
-
-        async def remove_token():
             data = load_tokens()
             if data.get("_load_error"):
-                tab.toast("Token file is broken", data["_load_error"], "ERROR")
+                reply_bulk(data["_load_error"])
                 return
-            original_count = len(data.get("tokens", []))
-            data["tokens"] = [
-                item for item in data.get("tokens", [])
-                if not isinstance(item, dict) or str(item.get("id") or "") != row_id_str
-            ]
-            if len(data["tokens"]) == original_count:
-                tab.toast("Account not found", "Refresh Managed Accounts and try again.", "ERROR")
+            remaining_slots = max(0, 100 - len(data.get("tokens", [])))
+            if remaining_slots <= 0:
+                reply_bulk("Managed Accounts limit (100) reached.")
                 return
-            if not save_tokens(data):
-                tab.toast("Could not remove account", "Nighty could not update the token file.", "ERROR")
-                return
-            client = token_clients.pop(row_id_str, None)
-            if client:
-                await client.close()
-            refresh_destination_account_items(preserve_selection=True)
-            update_token_table_rows()
-            tab.toast("Account removed", "VC Manager removed the saved token.", "SUCCESS")
+            existing_toks = {str(i.get("token", "")).strip() for i in data.get("tokens", []) if isinstance(i, dict)}
+            existing_uids = {str(getattr(c, "user_id", "") or "") for c in token_clients.values() if getattr(c, "user_id", None)}
+            prim_id = str(getattr(getattr(bot, "user", None), "id", "") or "")
+            added = 0
+            skipped = 0
+            staged_records = []
 
-        safe_create_task(remove_token())
+            for idx, line in enumerate(lines):
+                if len(staged_records) >= remaining_slots:
+                    skipped += len(lines) - idx
+                    break
+                label = ""
+                cand = line
+                if ":" in line and not line.lower().startswith("authorization:"):
+                    lpart, rpart = line.split(":", 1)
+                    if "." in rpart and len(rpart.strip()) >= 20:
+                        label, cand = lpart.strip()[:64], rpart
+                tok = clean_token_input(cand)
+                if not tok or len(tok) > 256 or tok in existing_toks or tok.lower().startswith(("bot ", "bearer ")) or any(c.isspace() or ord(c) < 32 or ord(c) > 126 for c in tok):
+                    skipped += 1
+                    continue
+                if idx > 0:
+                    await asyncio.sleep(0.35)
+                vid = str(uuid.uuid4())
+                ok, uinfo, _ = await verify_discord_token(tok, device_vendor_id=vid)
+                if not ok or not uinfo:
+                    skipped += 1
+                    continue
+                uid = str(uinfo.get("id") or "")
+                if (uid and uid == prim_id) or (uid and uid in existing_uids):
+                    skipped += 1
+                    continue
+                dname = str(uinfo.get("global_name") or uinfo.get("username") or "").strip()
+                name = (label or dname or f"Account #{len(token_clients) + len(staged_records) + 1}")[:64]
+                nid = str(uuid.uuid4())
+                rec = {
+                    "id": nid, "token": tok, "name": name, "user_id": uid,
+                    "platform": "desktop", "presence_status": "online", "device_vendor_id": vid,
+                    "preferred_guild_id": "", "preferred_channel_id": "", "stay_connected": False,
+                }
+                existing_toks.add(tok)
+                if uid:
+                    existing_uids.add(uid)
+                av = str(uinfo.get("avatar") or "")
+                av_url = (
+                    f"https://cdn.discordapp.com/avatars/{uid}/{av}.{'gif' if av.startswith('a_') else 'png'}?size=64"
+                    if (uid and av)
+                    else (f"https://cdn.discordapp.com/embed/avatars/{(int(uid) >> 22) % 6}.png" if uid else "")
+                )
+                staged_records.append((rec, av_url))
 
-    def handle_token_copy(row_id):
-        row_id_str = str(row_id)
-        data = load_tokens()
-        if data.get("_load_error"):
-            tab.toast("Token file is broken", data["_load_error"], "ERROR")
+            if staged_records:
+                new_clients = []
+                with file_lock:
+                    fresh = load_tokens()
+                    if fresh.get("_load_error"):
+                        reply_bulk(fresh["_load_error"])
+                        return
+                    live_toks = {str(i.get("token", "")).strip() for i in fresh.get("tokens", []) if isinstance(i, dict)}
+                    accepted = []
+                    for rec, av_url in staged_records:
+                        if rec["token"] in live_toks:
+                            skipped += 1
+                            continue
+                        fresh["tokens"].append(rec)
+                        live_toks.add(rec["token"])
+                        accepted.append((rec, av_url))
+                    if accepted and not save_tokens(fresh):
+                        reply_bulk("Failed to write token file.")
+                        return
+                for rec, av_url in accepted:
+                    cl = GatewayVoiceClient(rec["token"], name=rec["name"], record_id=rec["id"], device_vendor_id=rec["device_vendor_id"])
+                    cl.user_id = rec["user_id"] or None
+                    cl.avatar_url = av_url
+                    token_clients[rec["id"]] = cl
+                    new_clients.append(cl)
+                    added += 1
+                for cl in new_clients:
+                    safe_create_task(cl.start_gateway())
+                if new_clients:
+                    push_dashboard_state()
+            msg = f"Imported {added} account(s)" + (f", skipped {skipped}." if skipped else ".")
+            reply_bulk(msg, err=(added == 0), clear=(added > 0))
+            tab.toast("Bulk Import", msg, "SUCCESS" if added > 0 else "ERROR")
+        except Exception as err:
+            print(f"[VC Manager] Bulk import error: {sanitize_log_text(err)}", type_="ERROR")
+            reply_bulk("Unexpected error during bulk import. Check the Nighty console.")
+        finally:
+            _token_import_busy[0] = False
+
+    def nk_bulk_control(key):
+        k = str(key or "")
+        if k in bulk_voice_state:
+            bulk_voice_state[k] = not bulk_voice_state[k]
+            push_dashboard_state()
+
+    async def nk_bulk_action(action):
+        act = str(action or "")
+        clients = list(token_clients.items())
+        if not clients:
+            tab.toast("No managed accounts", "Add an account first.", "ERROR")
             return
-        record = next(
-            (
-                item for item in data.get("tokens", [])
-                if isinstance(item, dict) and str(item.get("id") or "") == row_id_str
-            ),
-            None,
-        )
-        token_value = str(record.get("token") or "") if record else ""
-        account_name = str(record.get("name") or record.get("label") or "managed account") if record else "managed account"
-        if not token_value:
-            tab.toast("Token unavailable", "Refresh Managed Accounts and try again.", "ERROR")
+        if act == "join_all":
+            jobs, jclients = [], []
+            for tid, cl in clients:
+                gid, cid, _ = resolve_token_join_destination(tid)
+                if gid and cid:
+                    jclients.append(cl)
+                    jobs.append(cl.join_vc(gid, cid, mute=bulk_voice_state["mute"], deaf=bulk_voice_state["deaf"], stream=bulk_voice_state["stream"], video=bulk_voice_state["video"]))
+            res = await asyncio.gather(*jobs, return_exceptions=True) if jobs else []
+            ok_c = sum(r is True for r in res)
+            push_dashboard_state()
+            tab.toast("Join All", f"Connected {ok_c} of {len(clients)} accounts.", "SUCCESS" if ok_c == len(clients) else "INFO")
+        elif act == "apply_controls":
+            conn = [cl for _, cl in clients if cl.is_in_vc]
+            if not conn:
+                tab.toast("None connected", "Connect at least one account first.", "ERROR")
+                return
+            res = await asyncio.gather(*(cl.set_voice_controls(**bulk_voice_state) for cl in conn), return_exceptions=True)
+            push_dashboard_state()
+            tab.toast("Bulk Controls", f"Updated {sum(r is True for r in res)} / {len(conn)} accounts.", "SUCCESS")
+        elif act == "check_all":
+            healthy, flagged = 0, 0
+            for idx, (_, cl) in enumerate(clients):
+                if idx > 0:
+                    await asyncio.sleep(0.35)
+                ok, _, err = await verify_discord_token(
+                    cl.token,
+                    platform=cl.platform,
+                    device_vendor_id=cl.device_vendor_id,
+                )
+                if ok:
+                    healthy += 1
+                    cl._terminal_failure = False
+                else:
+                    flagged += 1
+                    if "rejected this token" in err.lower():
+                        cl._terminal_failure = True
+                        cl._set_status("Token rejected", err)
+                    else:
+                        cl._set_status("Check failed", err)
+            push_dashboard_state()
+            tab.toast("Health Check", f"{healthy} healthy, {flagged} flagged.", "SUCCESS" if flagged == 0 else "ERROR")
+        elif act == "reconnect_all":
+            res = await asyncio.gather(*(cl.force_reconnect() for _, cl in clients), return_exceptions=True)
+            push_dashboard_state()
+            tab.toast("Reconnect All", f"Reconnected {sum(r is True for r in res)} / {len(clients)} gateways.", "SUCCESS")
+        elif act == "leave_all":
+            conn = [cl for _, cl in clients if cl.is_in_vc or cl.desired_channel_id]
+            if not conn:
+                tab.toast("Nothing to leave", "No managed accounts are in voice.", "INFO")
+                return
+            res = await asyncio.gather(*(cl.leave_vc() for cl in conn), return_exceptions=True)
+            push_dashboard_state()
+            tab.toast("Leave All", f"Disconnected {sum(r is True for r in res)} / {len(conn)} accounts.", "SUCCESS")
+
+    async def nk_dest_select_account(acct_id):
+        nonlocal selected_token_id, selected_token_guild_id, selected_token_channel_id, dest_servers_cache, dest_channels_cache, dest_hint_text
+        tid = str(acct_id or "").strip()
+        selected_token_id = tid or None
+        selected_token_guild_id = None
+        selected_token_channel_id = None
+        dest_servers_cache = []
+        dest_channels_cache = []
+        if not selected_token_id:
+            dest_hint_text = ""
+            push_dashboard_state()
+            return
+        client = token_clients.get(selected_token_id)
+        if not client:
+            dest_hint_text = "Account gateway not loaded."
+            push_dashboard_state()
+            return
+        saved = get_saved_token_item(selected_token_id) or {}
+        pref_g = str(saved.get("preferred_guild_id") or "")
+        pref_c = str(saved.get("preferred_channel_id") or "")
+
+        def fmt_srv(g):
+            ic = str(g.get("icon") or "")
+            ico_u = f"https://cdn.discordapp.com/icons/{g['id']}/{ic}.{'gif' if ic.startswith('a_') else 'png'}?size=64" if ic else ""
+            return {"id": g["id"], "title": g["name"], "icon_url": ico_u}
+
+        # Instant 0ms path when Gateway READY / GUILD_CREATE cache is already warm
+        if client.guild_cache:
+            dest_servers_cache = [fmt_srv(g) for g in client.guild_cache]
+            if pref_g and any(g["id"] == pref_g for g in dest_servers_cache):
+                selected_token_guild_id = pref_g
+                cached_chs = client.channel_cache.get(pref_g)
+                if cached_chs is not None:
+                    dest_channels_cache = list(cached_chs)
+                    if pref_c and any(c["id"] == pref_c for c in dest_channels_cache):
+                        selected_token_channel_id = pref_c
+                    dest_hint_text = ""
+                    push_dashboard_state(immediate=True)
+                    return
+            dest_hint_text = ""
+            push_dashboard_state(immediate=True)
+            if selected_token_guild_id:
+                chs = await client.fetch_voice_channels(selected_token_guild_id, force=False)
+                if selected_token_id != tid or selected_token_guild_id != pref_g:
+                    return
+                dest_channels_cache = chs
+                if pref_c and any(c["id"] == pref_c for c in dest_channels_cache):
+                    selected_token_channel_id = pref_c
+                push_dashboard_state(immediate=True)
             return
 
-        token_json = json.dumps(token_value)
-        name_json = json.dumps(account_name)
-        evaluate_js(
-            f"""
-            (function() {{
-                const token = {token_json};
-                const accountName = {name_json};
-                const fallback = function() {{
-                    window.prompt('Copy the token for ' + accountName, token);
-                }};
-                if (navigator.clipboard && window.isSecureContext) {{
-                    navigator.clipboard.writeText(token).catch(fallback);
-                }} else {{
-                    fallback();
-                }}
-            }})();
-            """
-        )
-        tab.toast(
-            "Copy token",
-            "The token was sent to your clipboard. If the browser blocks clipboard access, copy it from the prompt.",
-            "SUCCESS",
-        )
+        dest_hint_text = f"Loading servers for {client.name}..."
+        push_dashboard_state(immediate=True)
+        if not client._gateway_transport_alive() and not client._starting:
+            safe_create_task(client.start_gateway())
+        guilds = await client.fetch_guilds(force=False)
+        if selected_token_id != tid:
+            return
+        dest_servers_cache = [fmt_srv(g) for g in guilds]
+        if pref_g and any(g["id"] == pref_g for g in dest_servers_cache):
+            selected_token_guild_id = pref_g
+            chs = await client.fetch_voice_channels(pref_g, force=False)
+            if selected_token_id != tid or selected_token_guild_id != pref_g:
+                return
+            dest_channels_cache = chs
+            if pref_c and any(c["id"] == pref_c for c in dest_channels_cache):
+                selected_token_channel_id = pref_c
+        dest_hint_text = ""
+        push_dashboard_state(immediate=True)
 
-    def handle_token_leave(row_id):
-        handle_token_connection(str(row_id), "leave")
+    async def nk_dest_select_server(guild_id):
+        nonlocal selected_token_guild_id, selected_token_channel_id, dest_channels_cache, dest_hint_text
+        gid = str(guild_id or "").strip()
+        gid = gid if gid.isdigit() else ""
+        selected_token_guild_id = gid or None
+        selected_token_channel_id = None
+        dest_channels_cache = []
+        cur_tid = str(selected_token_id or "")
+        client = token_clients.get(cur_tid)
+        if client and selected_token_guild_id:
+            update_saved_token(cur_tid, preferred_guild_id=selected_token_guild_id)
+            cached_chs = client.channel_cache.get(selected_token_guild_id)
+            if cached_chs is not None:
+                dest_channels_cache = list(cached_chs)
+                push_dashboard_state(immediate=True)
+                return
+            push_dashboard_state(immediate=True)
+            chs = await client.fetch_voice_channels(selected_token_guild_id, force=False)
+            if selected_token_id != cur_tid or selected_token_guild_id != gid:
+                return
+            dest_channels_cache = chs
+        push_dashboard_state(immediate=True)
 
-    # Wire all callbacks
-    server_select.onChange = handle_server_select
-    channel_select.onChange = handle_channel_select
-    destination_account_select.onChange = handle_destination_account_select
-    destination_server_select.onChange = handle_destination_server_select
-    destination_channel_select.onChange = handle_destination_channel_select
-    destination_join_button.onClick = handle_destination_join
-    destination_refresh_button.onClick = handle_destination_refresh
-    join_button.onClick = handle_join
-    leave_button.onClick = handle_leave
-    refresh_list_button.onClick = handle_refresh_list
-    mute_toggle.onChange = handle_mute_toggle
-    deafen_toggle.onChange = handle_deafen_toggle
-    stream_toggle.onChange = handle_stream_toggle
-    camera_toggle.onChange = handle_camera_toggle
-    reconnect_toggle.onChange = handle_reconnect_toggle
-    alt_reconnect_toggle.onChange = handle_alt_reconnect_toggle
-    lock_channel_toggle.onChange = handle_lock_channel_toggle
-    leave_alone_toggle.onChange = handle_leave_alone_toggle
-    activity_alerts_toggle.onChange = handle_activity_alerts_toggle
-    follow_toggle.onChange = handle_follow_toggle
-    follow_target_input.onInput = handle_follow_target_input
-    apply_timer_btn.onClick = handle_apply_timer
-    command_ephemeral_toggle.onChange = handle_command_ephemeral_toggle
-    command_theme_toggle.onChange = handle_command_theme_toggle
-    command_detailed_toggle.onChange = handle_command_detailed_toggle
-    preset_save_btn.onClick = handle_preset_save
-    preset_load_btn.onClick = handle_preset_load
-    preset_delete_btn.onClick = handle_preset_delete
-    details_btn.onClick = handle_open_channel_info
-    logs_btn.onClick = handle_open_history
-    analytics_btn.onClick = handle_open_analytics
-    watch_add_btn.onClick = handle_watch_add
-    watch_remove_btn.onClick = handle_watch_remove
-    watch_join_btn.onClick = handle_watch_join
-    snipe_btn.onClick = handle_snipe_toggle
-    set_channel_status_btn.onClick = handle_set_channel_status
-    clear_channel_status_btn.onClick = handle_clear_channel_status
-    bulk_mute_toggle.onChange = handle_bulk_mute_toggle
-    bulk_deafen_toggle.onChange = handle_bulk_deafen_toggle
-    bulk_stream_toggle.onChange = handle_bulk_stream_toggle
-    bulk_camera_toggle.onChange = handle_bulk_camera_toggle
-    conn_all_btn.onClick = handle_conn_all_tokens
-    apply_all_controls_btn.onClick = handle_apply_all_controls
-    check_all_tokens_btn.onClick = handle_check_all_tokens
-    disc_all_btn.onClick = handle_disc_all_tokens
+    def nk_dest_select_channel(channel_id):
+        nonlocal selected_token_channel_id, dest_hint_text
+        cid = str(channel_id or "").strip()
+        cid = cid if cid.isdigit() else ""
+        selected_token_channel_id = cid or None
+        if selected_token_id and selected_token_guild_id and selected_token_channel_id:
+            update_saved_token(selected_token_id, preferred_guild_id=selected_token_guild_id, preferred_channel_id=selected_token_channel_id)
+            dest_hint_text = "Destination saved."
+        push_dashboard_state()
+
+    async def nk_dest_set_presence(val):
+        client = token_clients.get(str(selected_token_id or ""))
+        if client and await client.set_presence(val):
+            tab.toast("Presence updated", f"{client.name} is now {val}.", "SUCCESS")
+            push_dashboard_state()
+
+    async def nk_dest_set_platform(val):
+        client = token_clients.get(str(selected_token_id or ""))
+        if client:
+            tab.toast("Switching platform", f"Reconnecting {client.name} as {val}...", "INFO")
+            await client.set_platform(val)
+            push_dashboard_state()
+
+    async def nk_dest_refresh():
+        tid = selected_token_id
+        gid = selected_token_guild_id
+        if not tid:
+            return
+        client = token_clients.get(tid)
+        if client:
+            guilds = await client.fetch_guilds(force=True)
+            if selected_token_id != tid:
+                return
+            dest_servers_cache[:] = [{"id": g["id"], "title": g["name"], "icon_url": (f"https://cdn.discordapp.com/icons/{g['id']}/{g['icon']}.{'gif' if str(g['icon']).startswith('a_') else 'png'}?size=64" if g.get("icon") else "")} for g in guilds]
+            if gid and selected_token_guild_id == gid:
+                chs = await client.fetch_voice_channels(gid, force=True)
+                if selected_token_id != tid or selected_token_guild_id != gid:
+                    return
+                dest_channels_cache[:] = chs
+            push_dashboard_state()
+            tab.toast("Refreshed", f"Reloaded servers for {client.name}.", "SUCCESS")
+
+    async def nk_dest_join():
+        client = token_clients.get(str(selected_token_id or ""))
+        if not client or not selected_token_guild_id or not selected_token_channel_id:
+            return
+        ok = await client.join_vc(selected_token_guild_id, selected_token_channel_id, mute=is_muted, deaf=is_deafened, stream=is_streaming, video=is_camera_on)
+        push_dashboard_state()
+        if ok:
+            tab.toast("Account connected", f"{client.name} joined voice.", "SUCCESS")
+        else:
+            tab.toast("Join pending / failed", client.last_error or "Discord has not confirmed the join yet.", "ERROR")
+
+    async def nk_token_action(payload):
+        nonlocal selected_token_id, selected_token_guild_id, selected_token_channel_id, dest_servers_cache, dest_channels_cache, dest_hint_text
+        payload = payload if isinstance(payload, dict) else {}
+        tid = str(payload.get("id") or "")
+        act = str(payload.get("action") or "")
+        client = token_clients.get(tid)
+        if act == "copy_token":
+            rec = get_saved_token_item(tid)
+            tok_val = str(rec.get("token") or "") if rec else ""
+            if tok_val and copy_text_to_system_clipboard(tok_val, auto_clear_seconds=25):
+                tab.toast("Token copied", "Copied to clipboard (excluded from history, auto-clears in 25s).", "SUCCESS")
+            else:
+                tab.toast("Copy failed", "Could not access system clipboard.", "ERROR")
+            return
+        if act == "remove":
+            with file_lock:
+                data = load_tokens()
+                if data.get("_load_error"):
+                    tab.toast("Token file error", data["_load_error"], "ERROR")
+                    return
+                data["tokens"] = [i for i in data.get("tokens", []) if not isinstance(i, dict) or str(i.get("id") or "") != tid]
+                saved = save_tokens(data)
+            if saved:
+                cl = token_clients.pop(tid, None)
+                if cl:
+                    await cl.close()
+                if selected_token_id == tid:
+                    selected_token_id = None
+                    selected_token_guild_id = None
+                    selected_token_channel_id = None
+                    dest_servers_cache = []
+                    dest_channels_cache = []
+                    dest_hint_text = ""
+                push_dashboard_state()
+                tab.toast("Account removed", "Removed saved token.", "SUCCESS")
+            return
+        if not client:
+            return
+        if act == "join":
+            gid, cid, _ = resolve_token_join_destination(tid)
+            if not gid or not cid:
+                tab.toast("Destination required", f"Pick a server and channel for {client.name} first.", "ERROR")
+                return
+            ok = await client.join_vc(gid, cid, mute=is_muted, deaf=is_deafened, stream=is_streaming, video=is_camera_on)
+            push_dashboard_state()
+            if ok:
+                tab.toast("Account connected", f"{client.name} joined voice.", "SUCCESS")
+        elif act == "leave":
+            await client.leave_vc()
+            push_dashboard_state()
+            tab.toast("Disconnected", f"{client.name} left voice.", "SUCCESS")
+        elif act in ("mute", "deaf", "stream", "video"):
+            attr = {"mute": "is_muted", "deaf": "is_deafened", "stream": "desired_streaming", "video": "is_camera_on"}[act]
+            await client.set_voice_controls(**{act: not bool(getattr(client, attr, False))})
+            push_dashboard_state()
+        elif act == "reconnect":
+            tab.toast("Reconnecting", f"Resetting gateway for {client.name}...", "INFO")
+            await client.force_reconnect()
+            push_dashboard_state()
+        elif act == "cycle_reconn":
+            nxt = True if client.auto_reconnect_override is None else (False if client.auto_reconnect_override else None)
+            client.auto_reconnect_override = nxt
+            update_saved_token(tid, auto_reconnect_override=nxt)
+            lbl = "Global" if nxt is None else ("Always On" if nxt else "Off")
+            tab.toast("Auto-Reconnect Override", f"{client.name}: {lbl}", "SUCCESS")
+            push_dashboard_state()
+        elif act == "toggle_lock":
+            client.lock_channel = not client.lock_channel
+            update_saved_token(tid, lock_channel=client.lock_channel)
+            tab.toast("Channel Lock", f"{client.name}: {'On' if client.lock_channel else 'Off'}", "SUCCESS")
+            push_dashboard_state()
+        elif act == "presence":
+            val = str(payload.get("value") or "online")
+            await client.set_presence(val)
+            tab.toast("Presence", f"{client.name}: {val}", "SUCCESS")
+            push_dashboard_state()
+        elif act == "platform":
+            val = str(payload.get("value") or "desktop")
+            tab.toast("Platform", f"Switching {client.name} to {val}...", "INFO")
+            await client.set_platform(val)
+            push_dashboard_state()
+
+    def nk_get_state():
+        st = build_dashboard_state()
+        _ui_push_state["last_sig"] = json.dumps(st, separators=(",", ":"), sort_keys=False)
+        return st
+
+    DASH_HANDLERS = {
+        "get_state": nk_get_state,
+        "select_server": nk_select_server,
+        "select_channel": nk_select_channel,
+        "join_voice": nk_join_voice,
+        "load_full": nk_load_full,
+        "leave_voice": nk_leave_voice,
+        "refresh_servers": nk_refresh_servers,
+        "set_channel_status": nk_set_channel_status,
+        "clear_channel_status": lambda: nk_set_channel_status(""),
+        "set_control": nk_set_control,
+        "set_auto": nk_set_auto,
+        "set_follow_target": nk_set_follow_target,
+        "quick_follow": nk_quick_follow,
+        "save_timer": nk_save_timer,
+        "preset_save": nk_preset_save,
+        "preset_load": nk_preset_load,
+        "preset_delete": nk_preset_delete,
+        "watch_add": nk_watch_add,
+        "watch_remove": nk_watch_remove,
+        "watch_join": nk_watch_join,
+        "snipe_toggle": nk_snipe_toggle,
+        "open_profile": open_participant_profile,
+        "open_logs": open_logs_popup,
+        "open_analytics": open_analytics_popup,
+        "open_channel_info": open_channel_info_popup,
+        "add_token": nk_add_token,
+        "bulk_import": nk_bulk_import,
+        "bulk_control": nk_bulk_control,
+        "bulk_action": nk_bulk_action,
+        "dest_select_account": nk_dest_select_account,
+        "dest_select_server": nk_dest_select_server,
+        "dest_select_channel": nk_dest_select_channel,
+        "dest_set_presence": nk_dest_set_presence,
+        "dest_set_platform": nk_dest_set_platform,
+        "dest_refresh": nk_dest_refresh,
+        "dest_join": nk_dest_join,
+        "token_action": nk_token_action,
+    }
+
+    def _pick(*keys):
+        return {k: DASH_HANDLERS[k] for k in keys if k in DASH_HANDLERS}
+
+    nk_view(conn_card, "vc_conn", html=CONN_HTML, css=CONN_CSS, js=CONN_JS, on=_pick("get_state", "select_server", "select_channel", "join_voice", "load_full", "leave_voice", "refresh_servers"), mode="shadow")
+    nk_view(parts_card, "vc_parts", html=PARTS_HTML, css=PARTS_CSS, js=PARTS_JS, on=_pick("get_state", "open_profile", "quick_follow", "watch_add"), mode="shadow")
+    nk_view(vstatus_card, "vc_vstatus", html=VSTATUS_HTML, css=VSTATUS_CSS, js=VSTATUS_JS, on=_pick("get_state", "open_channel_info", "open_logs", "open_analytics"), mode="shadow")
+    nk_view(cstatus_card, "vc_cstatus", html=CSTATUS_HTML, css=CSTATUS_CSS, js=CSTATUS_JS, on=_pick("get_state", "set_channel_status", "clear_channel_status"), mode="shadow")
+    nk_view(controls_card, "vc_ctrls", html=CTRLS_HTML, css=CTRLS_CSS, js=CTRLS_JS, on=_pick("get_state", "set_control"), mode="shadow")
+    nk_view(auto_card, "vc_auto", html=AUTO_HTML, css=AUTO_CSS, js=AUTO_JS, on=_pick("get_state", "set_auto", "set_follow_target", "save_timer", "preset_save", "preset_load", "preset_delete", "watch_add", "watch_remove", "watch_join", "snipe_toggle"), mode="shadow")
+    nk_view(tok_add_card, "vc_tok_add", html=TOK_ADD_HTML, css=TOK_ADD_CSS, js=TOK_ADD_JS, on=_pick("get_state", "add_token", "bulk_import", "bulk_control", "bulk_action", "set_control"), mode="shadow")
+    nk_view(tok_dest_card, "vc_tok_dest", html=TOK_DEST_HTML, css=TOK_DEST_CSS, js=TOK_DEST_JS, on=_pick("get_state", "dest_select_account", "dest_select_server", "dest_select_channel", "dest_set_presence", "dest_set_platform", "dest_refresh", "dest_join"), mode="shadow")
+    nk_view(tok_tbl_card, "vc_tok_tbl", html=TOK_TBL_HTML, css=TOK_TBL_CSS, js=TOK_TBL_JS, on=_pick("get_state", "token_action", "open_logs"), mode="shadow")
 
     # ==================== STARTUP SEQUENCE ====================
 
-    # 1. Apply saved user settings
     data = load_data()
     settings = data.get("settings", {})
 
@@ -10090,6 +9256,7 @@ def vc_manager_farm_script():
     is_camera_on = as_bool(settings.get("camera_on", False))
     is_auto_reconnect = as_bool(settings.get("auto_reconnect", False))
     is_alt_auto_reconnect = as_bool(settings.get("alt_auto_reconnect", True))
+    is_mirror_controls = as_bool(settings.get("mirror_controls_to_alts", True))
     is_lock_channel = as_bool(settings.get("lock_channel", False))
     is_activity_alerts = as_bool(settings.get("activity_alerts", False))
     is_leave_when_alone = as_bool(settings.get("leave_when_alone", False))
@@ -10098,50 +9265,29 @@ def vc_manager_farm_script():
     if is_auto_follow and not follow_target_id.isdigit():
         is_auto_follow = False
 
-    mute_toggle.checked = is_muted
-    deafen_toggle.checked = is_deafened
-    stream_toggle.checked = is_streaming
-    camera_toggle.checked = is_camera_on
-    bulk_mute_toggle.checked = is_muted
-    bulk_deafen_toggle.checked = is_deafened
-    bulk_stream_toggle.checked = is_streaming
-    bulk_camera_toggle.checked = is_camera_on
     bulk_voice_state.update({
         "mute": is_muted,
         "deaf": is_deafened,
         "stream": is_streaming,
         "video": is_camera_on,
     })
-    reconnect_toggle.checked = is_auto_reconnect
-    alt_reconnect_toggle.checked = is_alt_auto_reconnect
-    lock_channel_toggle.checked = is_lock_channel
-    leave_alone_toggle.checked = is_leave_when_alone
-    activity_alerts_toggle.checked = is_activity_alerts
-    follow_toggle.checked = is_auto_follow
-    follow_target_input.value = follow_target_id
-    sync_command_settings_ui()
-    refresh_preset_items()
     watchlist_ids.update(
         str(uid).strip() for uid in data.get("watchlist", [])
         if str(uid).strip().isdigit()
     )
-    update_watchlist_sniper_ui()
 
     saved_timer = timer_minutes(settings.get("auto_disconnect_minutes"))
     if saved_timer and is_actually_connected():
         safe_create_task(schedule_disconnect(saved_timer))
 
-    # 2. Init secondary tokens
     init_token_clients()
-    update_token_table_rows()
 
-    # 3. Fast server & channel pre-population
     def version_tuple(value):
         parts = [int(part) for part in re.findall(r"\d+", str(value or ""))[:3]]
         return tuple((parts + [0, 0, 0])[:3])
 
     async def check_for_script_update():
-        await asyncio.sleep(1.0)
+        await asyncio.sleep(1.5)
         timeout = aiohttp.ClientTimeout(total=12)
         headers = {"User-Agent": f"Nighty-VC-Manager/{SCRIPT_VERSION}"}
         try:
@@ -10149,7 +9295,8 @@ def vc_manager_farm_script():
                 async with session.get(VERSION_SOURCE_URL) as response:
                     if response.status != 200:
                         return
-                    source = await response.text()
+                    raw_head = await response.content.read(8192)
+                    source = raw_head.decode("utf-8", errors="ignore")
             match = re.search(r'^\s*SCRIPT_VERSION\s*=\s*["\']([^"\']+)["\']', source, re.MULTILINE)
             if not match:
                 match = re.search(r'name\s*=\s*["\']VC Manager v([^"\']+)["\']', source)
@@ -10160,96 +9307,76 @@ def vc_manager_farm_script():
                 return
             if version_tuple(latest_version) <= version_tuple(SCRIPT_VERSION):
                 return
-            tab.updateavailablemodal(
-                current_version=SCRIPT_VERSION,
-                latest_version=latest_version,
-                project_url=PROJECT_URL,
-            )
+            u_html = f"""
+            <div class="p-card" style="width:min(420px,calc(100vw - 32px))">
+              <div class="p-head"><h3 class="p-title">Update Available</h3><button type="button" class="p-btn" id="u-close">Dismiss</button></div>
+              <div style="font-size:13px;color:#cbd5e1;line-height:1.5;">
+                VC Manager <strong>v{nk_esc(latest_version)}</strong> is available on GitHub (you have v{nk_esc(SCRIPT_VERSION)}).
+              </div>
+              <div style="display:flex;justify-content:flex-end;gap:8px;">
+                <a href="{nk_esc(PROJECT_URL)}" target="_blank" rel="noopener noreferrer" class="p-btn primary" style="text-decoration:none;">Open GitHub</a>
+              </div>
+            </div>
+            """
+            nk_popup("vc_update_pop", u_html, css=POPUP_BASE_CSS, js="nk.$('#u-close').onclick=()=>nk.close();")
         except asyncio.CancelledError:
             raise
         except Exception:
             return
 
     async def startup_sync():
-        await asyncio.sleep(0.02)
-        # Paint the primary connection and participants before secondary gateways
-        # finish logging in.
+        await asyncio.sleep(0.05)
         await sync_voice_state(update_ui=True)
-        await refresh_server_list(preserve_selection=True)
         saved_channel = load_data().get("reconnect_channel") if is_auto_reconnect else None
         if saved_channel and not get_current_voice_channel():
             existing_restore = runtime_state.get("startup_voice_restore")
             if not existing_restore or existing_restore.done():
                 async def restore_voice():
                     attempt = 0
-                    while True:
+                    while not runtime_state.get("closed"):
                         if not is_auto_reconnect or load_data().get("reconnect_channel") != saved_channel:
                             return
                         if get_current_voice_channel():
                             return
                         try:
                             guild = bot.get_guild(int(saved_channel["guild_id"]))
-                            if guild:
-                                if await connect(saved_channel["guild_id"], saved_channel["channel_id"]):
-                                    for _ in range(20):
-                                        await asyncio.sleep(0.5)
-                                        if get_current_voice_channel():
-                                            await sync_voice_state(update_ui=True)
-                                            return
+                            if guild and await connect(saved_channel["guild_id"], saved_channel["channel_id"]):
+                                for _ in range(20):
+                                    await asyncio.sleep(0.5)
+                                    if get_current_voice_channel():
+                                        await sync_voice_state(update_ui=True)
+                                        return
                         except asyncio.CancelledError:
                             raise
                         except Exception as error:
-                            print(f"[VC Manager] Startup voice restore failed: {error}", type_="ERROR")
+                            print(f"[VC Manager] Startup voice restore failed: {sanitize_log_text(error)}", type_="ERROR")
                         attempt += 1
                         await asyncio.sleep(min(60, 3 * attempt))
 
                 runtime_state["startup_voice_restore"] = safe_create_task(restore_voice())
         if token_clients:
             clients = list(token_clients.values())
-            results = await asyncio.gather(
-                *(client.start_gateway() for client in clients),
-                return_exceptions=True
-            )
-            for client, result in zip(clients, results):
-                if isinstance(result, Exception):
-                    print(f"[VC Manager] Could not start {client.name}: {result}", type_="ERROR")
-            update_token_table_rows()
-        refresh_destination_account_items(preserve_selection=True)
-    async def live_timer_ticker():
-        tick_count = 0
+            await asyncio.gather(*(c.start_gateway() for c in clients), return_exceptions=True)
+            push_dashboard_state()
+
+    async def background_health_ticker():
         while not runtime_state.get("closed"):
             try:
-                await asyncio.sleep(1)
+                await asyncio.sleep(5)
                 if runtime_state.get("closed"):
                     break
-                tick_count += 1
-                cur = get_current_voice_channel()
-                if cur and connection_start_time:
-                    session_seconds = (datetime.now() - connection_start_time).total_seconds()
-                    total_seconds = load_data().get("total_vc_time_seconds", 0) + session_seconds
-                    ui_refs["session_time_text"].content = f"Session: {format_duration(session_seconds)}"
-                    ui_refs["total_time_text"].content = f"Total Time: {format_duration(total_seconds)}"
-                if tick_count % 5 == 0:
-                    await sync_voice_state(update_ui=False)
-                    if any(client.is_in_vc for client in token_clients.values()):
-                        update_token_table_rows()
-                if tick_count % 15 == 0:
-                    # Lightweight check: only rescan DOM if raw __CUI__ placeholders exist.
-                    evaluate_js(
-                        "(function(){if(window.cUIData&&document.body&&"
-                        "document.body.textContent.indexOf('__CUI__')!==-1){"
-                        "window.cUIData.scanAndInject(document);}})();"
-                    )
+                await sync_voice_state(update_ui=False)
+                push_dashboard_state()
             except asyncio.CancelledError:
                 break
             except Exception as e:
-                print(f"[VC Manager] Timer update failed: {sanitize_log_text(e)}", type_="ERROR")
+                print(f"[VC Manager] Background sync error: {sanitize_log_text(e)}", type_="ERROR")
 
     def ensure_live_timer():
         existing = runtime_state.get("ticker_task")
         if existing and not existing.done():
             return existing
-        runtime_state["ticker_task"] = safe_create_task(live_timer_ticker())
+        runtime_state["ticker_task"] = safe_create_task(background_health_ticker())
         return runtime_state["ticker_task"]
 
     @bot.listen("on_ready")
@@ -10261,43 +9388,9 @@ def vc_manager_farm_script():
 
     runtime_state["listeners"].append(("on_ready", handle_bot_ready))
 
-    def schedule_browser_ui_restore():
-        previous_restore = runtime_state.get("ui_restore_task")
-        if previous_restore and not previous_restore.done():
-            previous_restore.cancel()
-
-        async def restore_after_render():
-            # Nighty paints the private tab in stages. Run CUI after each paint.
-            for delay in (0.10, 0.35, 0.75, 1.50, 3.00):
-                await asyncio.sleep(delay)
-                reeval()
-                evaluate_js(VC_UI_JS)
-
-        runtime_state["ui_restore_task"] = safe_create_task(restore_after_render())
-        return runtime_state["ui_restore_task"]
-
-    initial_connected = is_actually_connected()
-    for toggle in (mute_toggle, deafen_toggle, stream_toggle, camera_toggle):
-        toggle.disabled = not initial_connected
-
-    @socketio.on("connect")
-    def vc_manager_ui_connect():
-        """Publish the current UI tree after the private tab reconnects."""
-        tab.render()
-        evaluate_js(VC_UI_JS)
-        update_all_ui()
-        schedule_browser_ui_restore()
-
-    vc_manager_ui_connect._vc_manager_socket_handler = True
-
-    # 4. Render Nighty tab, then install script-specific DOM helpers.
     tab.render()
-    evaluate_js(VC_UI_JS)
-    update_all_ui()
-    automation_pager.build()
-    command_pager.build()
-    update_token_table_rows()
-    schedule_browser_ui_restore()
+    nk_boot()
+    _flush_dashboard_state(force=True)
 
     bot_is_ready = getattr(bot, "is_ready", None)
     if not callable(bot_is_ready) or bot_is_ready():
