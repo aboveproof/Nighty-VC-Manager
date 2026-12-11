@@ -210,7 +210,7 @@ def vc_manager_farm_script():
     import inspect as nk_inspect
     import json as nk_json
 
-    NK_V = 10
+    NK_V = 11
     NK = getattr(UI, "_nk", None)
     if not isinstance(NK, dict) or not isinstance(NK.get("views"), dict):
         NK = {"views": {}, "on": {}, "sid": [None]}
@@ -221,16 +221,20 @@ def vc_manager_farm_script():
         NK["on"].pop(_old_pop, None)
 
     NK_JS = r'''(function(){
-var V=10,MARK='\u2063nk:';
+var V=11,MARK='\u2063nk:';
 if(window.NK&&window.NK.v>=V)return;
 var old=window.NK,NK={v:V,specs:(old&&old.specs)||{},hosts:new Map(),pops:{},closers:new Set(),lastState:(old&&old.lastState)||null,_reqAt:0,closeAllMenus:function(except){NK.closers.forEach(function(fn){if(fn!==except)try{fn()}catch(e){}})}};
-if(old){try{old.obs&&old.obs.disconnect();old.hosts&&old.hosts.forEach(function(h,p){h.remove();p.removeAttribute('data-nk-p')});document.querySelectorAll('[data-nk-flex-row]').forEach(function(el){el.removeAttribute('data-nk-flex-row')})}catch(e){}}
+if(old){try{old.obs&&old.obs.disconnect();old.hosts&&old.hosts.forEach(function(h,p){h.remove();p.removeAttribute('data-nk-p')});document.querySelectorAll('[data-nk-flex-row],[data-nk-wrap],[data-nk-card]').forEach(function(el){el.removeAttribute('data-nk-flex-row');el.removeAttribute('data-nk-wrap');el.removeAttribute('data-nk-card')})}catch(e){}}
 window.NK=NK;
 var st=document.getElementById('nk-style')||document.createElement('style');st.id='nk-style';
-st.textContent='[data-nk-p]{display:none!important}[data-nk-host]{display:block;width:100%;min-width:0;flex:1 1 100%;align-self:stretch}'+
+st.textContent='[data-nk-p]{display:none!important}[data-nk-host]{display:block;width:100%;min-width:0;max-width:100%;flex:1 1 100%;align-self:stretch;box-sizing:border-box}'+
 '[data-nk-bare]{background:transparent!important;border-color:transparent!important;box-shadow:none!important;outline:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;padding:0!important}'+
 '[data-nk-bare]::before,[data-nk-bare]::after{display:none!important}'+
-'@media (max-width:900px){[data-nk-flex-row]{flex-direction:column!important;align-items:stretch!important;width:100%!important;max-width:100%!important}[data-nk-flex-row]>*{width:100%!important;min-width:0!important;max-width:100%!important;flex:1 1 auto!important}}';
+'@media (max-width:900px){'+
+'[data-nk-wrap]{flex-direction:column!important;align-items:stretch!important;width:100%!important;min-width:0!important;max-width:100%!important;box-sizing:border-box!important;overflow-x:hidden!important}'+
+'[data-nk-wrap]>*{width:100%!important;min-width:0!important;max-width:100%!important;flex:1 1 auto!important;box-sizing:border-box!important}'+
+'[data-nk-card]{width:100%!important;min-width:0!important;max-width:100%!important;flex:1 1 auto!important;box-sizing:border-box!important;overflow-x:hidden!important}'+
+'}';
 (document.head||document.documentElement).appendChild(st);
 function val(t){if(!t)return null;if(t.type==='checkbox'||t.type==='radio')return !!t.checked;if('value' in t&&t.tagName!=='BUTTON'&&t.tagName!=='LI')return t.value;var d=t.getAttribute('data-nk-value');return d==null?null:d}
 NK.call=async function(k,n,v){
@@ -311,7 +315,8 @@ function drop(p){
  var h=NK.hosts.get(p);if(!h)return;NK.hosts.delete(p);clean(h.__nkU);h.remove();
  if(p.isConnected)p.removeAttribute('data-nk-p');
  var c=h.__nkCard;if(c){var still=false;NK.hosts.forEach(function(x){if(x.__nkCard===c)still=true});if(!still)c.removeAttribute('data-nk-bare')}
- var rs=h.__nkRows;if(rs){for(var i=0;i<rs.length;i++){var el=rs[i],used=false;NK.hosts.forEach(function(x){if(x.__nkRows&&x.__nkRows.indexOf(el)!==-1)used=true});if(!used)el.removeAttribute('data-nk-flex-row')}}
+ var dc=h.__nkDomCard;if(dc){var cUsed=false;NK.hosts.forEach(function(x){if(x.__nkDomCard===dc)cUsed=true});if(!cUsed)dc.removeAttribute('data-nk-card')}
+ var rs=h.__nkRows;if(rs){for(var i=0;i<rs.length;i++){var el=rs[i],used=false;NK.hosts.forEach(function(x){if(x.__nkRows&&x.__nkRows.indexOf(el)!==-1)used=true});if(!used)el.removeAttribute('data-nk-wrap')}}
 }
 function syncTheme(c){try{var el=c||document.querySelector('.card');if(!el)return;var cs=getComputedStyle(el);var bg=cs.backgroundColor;var r=document.documentElement.style;if(bg&&bg!=='rgba(0, 0, 0, 0)'&&bg!=='transparent')r.setProperty('--nk-card-bg',bg);if(cs.borderColor&&cs.borderColor!=='rgba(0, 0, 0, 0)')r.setProperty('--nk-card-border',cs.borderColor);if(cs.color)r.setProperty('--nk-text',cs.color)}catch(e){}}
 function mount(p,k){
@@ -320,7 +325,10 @@ function mount(p,k){
  var h=document.createElement('div');h.setAttribute('data-nk-host',k);h.__nk=k;
  p.parentNode.insertBefore(h,p.nextSibling);NK.hosts.set(p,h);
  var c=p.closest('.card');syncTheme(c);if(s.bare&&c){c.setAttribute('data-nk-bare','');h.__nkCard=c}
- if(c){try{var cur=c.parentElement,rows=[];for(var depth=0;depth<3&&cur&&cur!==document.body&&cur.tagName!=='MAIN';depth++,cur=cur.parentElement){var cs=getComputedStyle(cur);if(cur.hasAttribute('data-nk-flex-row')||(cs.display==='flex'&&cs.flexDirection==='row')){cur.setAttribute('data-nk-flex-row','1');rows.push(cur)}}h.__nkRows=rows}catch(e){}}
+ if(c){
+  c.setAttribute('data-nk-card','1');h.__nkDomCard=c;
+  try{var cur=c.parentElement,rows=[];for(var depth=0;depth<3&&cur&&cur!==document.body&&cur.tagName!=='MAIN';depth++,cur=cur.parentElement){var cs=getComputedStyle(cur);if(cur.hasAttribute('data-nk-wrap')||cs.display==='flex'){cur.setAttribute('data-nk-wrap','1');rows.push(cur)}}h.__nkRows=rows}catch(e){}
+ }
  render(h,s,false);
  [60,250,700,1500].forEach(function(t){setTimeout(function(){fit(h)},t)});
 }
@@ -6316,8 +6324,9 @@ const createDropdown = (mountEl, opts) => {
 @media (max-width: 900px) {
   :host, .conn-wrap { width: 100%; min-width: 0; max-width: 100%; min-height: auto; }
 }
-@media (max-width: 420px) {
+@media (max-width: 520px) {
   .conn-wrap .row.nowrap { flex-wrap: wrap; }
+  .conn-wrap .row.nowrap .btn { flex: 1 1 auto; }
 }
 """
     CONN_HTML = r"""
@@ -6437,6 +6446,9 @@ if (window.NK && NK.ensureState) NK.ensureState(nk.key, apply); else nk.call('ge
 .prow:hover .pacts { opacity: 1; pointer-events: auto; }
 .pact:hover { border-color: var(--primary); color: #60a5fa; }
 .pempty { display: flex; align-items: center; justify-content: center; flex: 1 1 auto; color: var(--dim); font-size: 12.5px; text-align: center; padding: 16px; }
+@media (max-width: 520px) {
+  .pright, .pstate { max-width: 104px; }
+}
 @media (hover: none) {
   .prow:hover { background: transparent; }
   .prow:hover .pstate { opacity: 1; }
@@ -6522,6 +6534,9 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
 @media (max-width: 900px) {
   :host, .vs-wrap { width: 100%; min-width: 0; max-width: 100%; min-height: auto; }
   .kv strong { max-width: 100%; }
+}
+@media (max-width: 520px) {
+  .vs-wrap .row.nowrap .btn { padding: 0 8px; }
 }
 .st-state { display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 700; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--danger); flex: 0 0 auto; }
