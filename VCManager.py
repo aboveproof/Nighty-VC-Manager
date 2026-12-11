@@ -210,7 +210,7 @@ def vc_manager_farm_script():
     import inspect as nk_inspect
     import json as nk_json
 
-    NK_V = 13
+    NK_V = 14
     NK = getattr(UI, "_nk", None)
     if not isinstance(NK, dict) or not isinstance(NK.get("views"), dict):
         NK = {"views": {}, "on": {}, "sid": [None]}
@@ -221,16 +221,17 @@ def vc_manager_farm_script():
         NK["on"].pop(_old_pop, None)
 
     NK_JS = r'''(function(){
-var V=13,MARK='\u2063nk:';
+var V=14,MARK='\u2063nk:';
 if(window.NK&&window.NK.v>=V)return;
 var old=window.NK,NK={v:V,specs:(old&&old.specs)||{},hosts:new Map(),pops:{},closers:new Set(),lastState:(old&&old.lastState)||null,_reqAt:0,closeAllMenus:function(except){NK.closers.forEach(function(fn){if(fn!==except)try{fn()}catch(e){}})}};
-if(old){try{old.obs&&old.obs.disconnect();old.hosts&&old.hosts.forEach(function(h,p){h.remove();p.removeAttribute('data-nk-p')});document.querySelectorAll('[data-nk-flex-row],[data-nk-wrap],[data-nk-card]').forEach(function(el){el.removeAttribute('data-nk-flex-row');el.removeAttribute('data-nk-wrap');el.removeAttribute('data-nk-card')})}catch(e){}}
+if(old){try{old.obs&&old.obs.disconnect();old.hosts&&old.hosts.forEach(function(h,p){h.remove();p.removeAttribute('data-nk-p')});document.querySelectorAll('[data-nk-flex-row],[data-nk-wrap],[data-nk-w],[data-nk-card]').forEach(function(el){el.removeAttribute('data-nk-flex-row');el.removeAttribute('data-nk-wrap');el.removeAttribute('data-nk-w');el.removeAttribute('data-nk-card')})}catch(e){}}
 window.NK=NK;
 var st=document.getElementById('nk-style')||document.createElement('style');st.id='nk-style';
 st.textContent='[data-nk-p]{display:none!important}[data-nk-host]{display:block;width:100%;min-width:0;max-width:100%;flex:1 1 100%;align-self:stretch;box-sizing:border-box}'+
 '[data-nk-bare]{background:transparent!important;border-color:transparent!important;box-shadow:none!important;outline:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;padding:0!important}'+
 '[data-nk-bare]::before,[data-nk-bare]::after{display:none!important}'+
 '@media (max-width:900px){'+
+'[data-nk-w]{width:100%!important;min-width:0!important;max-width:100%!important;box-sizing:border-box!important}'+
 '[data-nk-card]{width:100%!important;min-width:0!important;max-width:100%!important;box-sizing:border-box!important;overflow-x:hidden!important}'+
 '}';
 (document.head||document.documentElement).appendChild(st);
@@ -314,6 +315,7 @@ function drop(p){
  if(p.isConnected)p.removeAttribute('data-nk-p');
  var c=h.__nkCard;if(c){var still=false;NK.hosts.forEach(function(x){if(x.__nkCard===c)still=true});if(!still)c.removeAttribute('data-nk-bare')}
  var dc=h.__nkDomCard;if(dc){var cUsed=false;NK.hosts.forEach(function(x){if(x.__nkDomCard===dc)cUsed=true});if(!cUsed)dc.removeAttribute('data-nk-card')}
+ var ws=h.__nkWs;if(ws){for(var i=0;i<ws.length;i++){var el=ws[i],used=false;NK.hosts.forEach(function(x){if(x.__nkWs&&x.__nkWs.indexOf(el)!==-1)used=true});if(!used)el.removeAttribute('data-nk-w')}}
 }
 function syncTheme(c){try{var el=c||document.querySelector('.card');if(!el)return;var cs=getComputedStyle(el);var bg=cs.backgroundColor;var r=document.documentElement.style;if(bg&&bg!=='rgba(0, 0, 0, 0)'&&bg!=='transparent')r.setProperty('--nk-card-bg',bg);if(cs.borderColor&&cs.borderColor!=='rgba(0, 0, 0, 0)')r.setProperty('--nk-card-border',cs.borderColor);if(cs.color)r.setProperty('--nk-text',cs.color)}catch(e){}}
 function mount(p,k){
@@ -322,7 +324,12 @@ function mount(p,k){
  var h=document.createElement('div');h.setAttribute('data-nk-host',k);h.__nk=k;
  p.parentNode.insertBefore(h,p.nextSibling);NK.hosts.set(p,h);
  var c=p.closest('.card');syncTheme(c);if(s.bare&&c){c.setAttribute('data-nk-bare','');h.__nkCard=c}
- if(c){c.setAttribute('data-nk-card','1');h.__nkDomCard=c}
+ if(c){
+  c.setAttribute('data-nk-card','1');h.__nkDomCard=c;
+  var cur=c.parentElement,ws=[];
+  for(var d=0;d<2&&cur&&cur!==document.body&&cur.tagName!=='MAIN';d++,cur=cur.parentElement){cur.setAttribute('data-nk-w','1');ws.push(cur)}
+  h.__nkWs=ws;
+ }
  render(h,s,false);
  [60,250,700,1500].forEach(function(t){setTimeout(function(){fit(h)},t)});
 }
