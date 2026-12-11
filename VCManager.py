@@ -210,7 +210,7 @@ def vc_manager_farm_script():
     import inspect as nk_inspect
     import json as nk_json
 
-    NK_V = 12
+    NK_V = 13
     NK = getattr(UI, "_nk", None)
     if not isinstance(NK, dict) or not isinstance(NK.get("views"), dict):
         NK = {"views": {}, "on": {}, "sid": [None]}
@@ -221,7 +221,7 @@ def vc_manager_farm_script():
         NK["on"].pop(_old_pop, None)
 
     NK_JS = r'''(function(){
-var V=12,MARK='\u2063nk:';
+var V=13,MARK='\u2063nk:';
 if(window.NK&&window.NK.v>=V)return;
 var old=window.NK,NK={v:V,specs:(old&&old.specs)||{},hosts:new Map(),pops:{},closers:new Set(),lastState:(old&&old.lastState)||null,_reqAt:0,closeAllMenus:function(except){NK.closers.forEach(function(fn){if(fn!==except)try{fn()}catch(e){}})}};
 if(old){try{old.obs&&old.obs.disconnect();old.hosts&&old.hosts.forEach(function(h,p){h.remove();p.removeAttribute('data-nk-p')});document.querySelectorAll('[data-nk-flex-row],[data-nk-wrap],[data-nk-card]').forEach(function(el){el.removeAttribute('data-nk-flex-row');el.removeAttribute('data-nk-wrap');el.removeAttribute('data-nk-card')})}catch(e){}}
@@ -231,9 +231,7 @@ st.textContent='[data-nk-p]{display:none!important}[data-nk-host]{display:block;
 '[data-nk-bare]{background:transparent!important;border-color:transparent!important;box-shadow:none!important;outline:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;padding:0!important}'+
 '[data-nk-bare]::before,[data-nk-bare]::after{display:none!important}'+
 '@media (max-width:900px){'+
-'[data-nk-wrap]{flex-direction:column!important;align-items:stretch!important;width:100%!important;min-width:0!important;max-width:100%!important;height:auto!important;flex:0 0 auto!important;box-sizing:border-box!important}'+
-'[data-nk-wrap]>*{width:100%!important;min-width:0!important;max-width:100%!important;height:auto!important;flex:0 0 auto!important;box-sizing:border-box!important}'+
-'[data-nk-card]{width:100%!important;min-width:0!important;max-width:100%!important;height:auto!important;flex:0 0 auto!important;box-sizing:border-box!important;overflow-x:hidden!important}'+
+'[data-nk-card]{width:100%!important;min-width:0!important;max-width:100%!important;box-sizing:border-box!important;overflow-x:hidden!important}'+
 '}';
 (document.head||document.documentElement).appendChild(st);
 function val(t){if(!t)return null;if(t.type==='checkbox'||t.type==='radio')return !!t.checked;if('value' in t&&t.tagName!=='BUTTON'&&t.tagName!=='LI')return t.value;var d=t.getAttribute('data-nk-value');return d==null?null:d}
@@ -316,7 +314,6 @@ function drop(p){
  if(p.isConnected)p.removeAttribute('data-nk-p');
  var c=h.__nkCard;if(c){var still=false;NK.hosts.forEach(function(x){if(x.__nkCard===c)still=true});if(!still)c.removeAttribute('data-nk-bare')}
  var dc=h.__nkDomCard;if(dc){var cUsed=false;NK.hosts.forEach(function(x){if(x.__nkDomCard===dc)cUsed=true});if(!cUsed)dc.removeAttribute('data-nk-card')}
- var rs=h.__nkRows;if(rs){for(var i=0;i<rs.length;i++){var el=rs[i],used=false;NK.hosts.forEach(function(x){if(x.__nkRows&&x.__nkRows.indexOf(el)!==-1)used=true});if(!used)el.removeAttribute('data-nk-wrap')}}
 }
 function syncTheme(c){try{var el=c||document.querySelector('.card');if(!el)return;var cs=getComputedStyle(el);var bg=cs.backgroundColor;var r=document.documentElement.style;if(bg&&bg!=='rgba(0, 0, 0, 0)'&&bg!=='transparent')r.setProperty('--nk-card-bg',bg);if(cs.borderColor&&cs.borderColor!=='rgba(0, 0, 0, 0)')r.setProperty('--nk-card-border',cs.borderColor);if(cs.color)r.setProperty('--nk-text',cs.color)}catch(e){}}
 function mount(p,k){
@@ -325,10 +322,7 @@ function mount(p,k){
  var h=document.createElement('div');h.setAttribute('data-nk-host',k);h.__nk=k;
  p.parentNode.insertBefore(h,p.nextSibling);NK.hosts.set(p,h);
  var c=p.closest('.card');syncTheme(c);if(s.bare&&c){c.setAttribute('data-nk-bare','');h.__nkCard=c}
- if(c){
-  c.setAttribute('data-nk-card','1');h.__nkDomCard=c;
-  try{var cur=c.parentElement,rows=[];for(var depth=0;depth<3&&cur&&cur!==document.body&&cur.tagName!=='MAIN';depth++,cur=cur.parentElement){var cs=getComputedStyle(cur);if(cs.overflowY==='auto'||cs.overflowY==='scroll')break;if(cur.hasAttribute('data-nk-wrap')||cs.display==='flex'){cur.setAttribute('data-nk-wrap','1');rows.push(cur)}}h.__nkRows=rows}catch(e){}
- }
+ if(c){c.setAttribute('data-nk-card','1');h.__nkDomCard=c}
  render(h,s,false);
  [60,250,700,1500].forEach(function(t){setTimeout(function(){fit(h)},t)});
 }
