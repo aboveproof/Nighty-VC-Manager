@@ -4,7 +4,7 @@
 
 Voice controls, session tracking, automation, slash commands, and multi-account connections for Nighty.
 
-[![Version](https://img.shields.io/badge/version-5.0.0-5865F2?style=flat-square)](./VCManager.py)
+[![Version](https://img.shields.io/badge/version-5.1.0-5865F2?style=flat-square)](./VCManager.py)
 [![NightyScript](https://img.shields.io/badge/NightyScript-5.1-111827?style=flat-square)](https://github.com/aboveproof/nighty-docs)
 [![Python](https://img.shields.io/badge/Python-3.14-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)](https://github.com/aboveproof/Nighty-VC-Manager/blob/main/LICENSE)
@@ -20,7 +20,17 @@ You control your primary Nighty account and optional secondary accounts from one
 > [!WARNING]
 > Nighty is a Discord selfbot. Selfbots and user-account automation can violate Discord's Terms of Service and put accounts at risk. This project is unaffiliated with Discord or Nighty. You assume responsibility for your usage.
 
-## Changelog (v5.0.0)
+## Changelog (v5.1.0)
+
+### Alt Stream Viewing
+- Added Discord Gateway stream-watching support (`op 20` `STREAM_WATCH`, `op 21` `STREAM_PING` keepalive, and `op 19` `STREAM_DELETE`) so connected alt accounts can view active Go Live streams in their voice channel.
+- Added hover **View** / **Stop** toggles for active streamers in **Channel Participants** and an **Alts View** / **Stop Alts** button inside participant profile popups for desktop and mobile.
+- Added per-account **View Stream** and **Stop Viewing Stream** actions in the **Managed Accounts** `⋮` menu, plus a live `Viewing <streamer>` status line under each account's destination.
+- Added `/vc alts watch [target]` and `/vc alts unwatch` slash actions to control stream viewing from Discord.
+- Added per-account stream locks, click cooldowns, ASCII snowflake validation, markdown sanitization, and automatic stream-state cleanup on `STREAM_DELETE`, disconnects, channel moves, and server/channel removals.
+
+<details>
+<summary><strong>Previous Release: v5.0.0</strong></summary>
 
 ### NightyKit UI Rework
 - Replaced CUI with **NightyKit** (`rzxu`) across 9 native theme-synced Nighty cards (`VC Manager`, `Channel Participants`, `Voice Status`, `Channel Status`, `Voice Controls`, `Automation & Settings`, `Multi-Token Accounts`, `Account Destination`, and `Managed Accounts`) and 5 Shadow-DOM popups.
@@ -49,6 +59,8 @@ You control your primary Nighty account and optional secondary accounts from one
 - Hardened `safe_discord_asset_url()` and profile effect URL checks against backslash and userinfo URL parser differentials.
 - Disabled HTTP redirects on authenticated Discord REST requests, capped update-check reads at `8 KB`, capped bulk imports at `50` tokens per batch and `100` accounts total, and bounded session and participant caches.
 
+</details>
+
 ## Features
 
 ### Voice Connection
@@ -66,7 +78,7 @@ The stream and camera toggles update Discord voice-state flags. Media transmissi
 
 ### Channel Participants & Popups
 - Loads cached guild members and uncached `_voice_states` entries on tab open.
-- Live search, pagination, active voice flags (`Mute`, `S-Mute`, `Deaf`, `S-Deaf`, `Stream`, `Cam`), and desktop hover **Follow** / **Watch** actions.
+- Live search, pagination, active voice flags (`Mute`, `S-Mute`, `Deaf`, `S-Deaf`, `Stream`, `Cam`), and desktop hover **View**, **Follow**, and **Watch** actions.
 - Instant participant profile popups with background hydration for banners, animated profile effects, avatar decorations, clan tags, badges, pronouns, roles, connections, formatted bios, and shared voice time.
 - Popups for **Channel Details** (bitrate, RTC region, user limit, occupancy), **Session Logs**, and **24-Hour Voice Analytics**.
 
@@ -80,7 +92,7 @@ The stream and camera toggles update Discord voice-state flags. Media transmissi
 - Add accounts with masked token input, Discord `/users/@me` verification, duplicate checks, and platform selection (**Desktop**, **Web**, **Mobile**).
 - Bulk-import `token` or `Label:token` lists (up to `50` per batch, `100` accounts total).
 - Per-account client headers, `X-Super-Properties`, and Gateway `IDENTIFY` profiles, with unlimited WebSocket frame sizing (`max_msg_size=0`) for large accounts.
-- Configure per-account destinations, live presence (`Online`, `Idle`, `DND`, `Invisible`), platform, channel lock, and auto-reconnect overrides.
+- Configure per-account destinations, live presence (`Online`, `Idle`, `DND`, `Invisible`), platform, channel lock, stream viewing, and auto-reconnect overrides.
 - Bulk actions: **Join All**, **Apply Controls**, **Check All**, **Reconnect All**, and **Leave All**.
 
 ## Requirements
@@ -117,7 +129,7 @@ Substitute `/vcmanager` if Nighty reserves `/vc`.
 | `/vc deafen` | `state: enable/disable` | Set audio deafen. |
 | `/vc stream` | `state: enable/disable` | Set screen-share state. |
 | `/vc camera` | `state: enable/disable` | Set camera state. |
-| `/vc alts` | `action` | Check status, join all, leave all, reconnect all, or health-check tokens. |
+| `/vc alts` | `action`, optional `target` | Check status, join all, leave all, reconnect all, health-check tokens, or watch/unwatch streams. |
 | `/vc lock` | `state: enable/disable` | Snap back if dragged out of the managed channel. |
 | `/vc follow` | `user_id` | Follow a user across voice channels, or pass `off` to stop. |
 | `/vc watch` | `action`, `user_id` | List, add, remove, or join watched users. |

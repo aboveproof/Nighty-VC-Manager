@@ -3,7 +3,7 @@
 # Voice controls, session data, and multi-token account management for Nighty
 
 @nightyScript(
-    name="VC Manager v5.0.0",
+    name="VC Manager v5.1.0",
     author="@rico, @snowy, @factz",
     description="Manage voice connections, alt accounts, watchlist, channel sniper, analytics, and presets.",
     usage="/vc <join|load|leave|mute|deafen|stream|camera|alts|lock|follow|watch|snipe|timer|preset|list|history|status|stats|analytics|settings|help>"
@@ -80,7 +80,7 @@ def vc_manager_farm_script():
         )
         return
 
-    SCRIPT_VERSION = "5.0.0"
+    SCRIPT_VERSION = "5.1.0"
     PROJECT_URL = "https://github.com/aboveproof/Nighty-VC-Manager"
     VERSION_SOURCE_URL = (
         "https://raw.githubusercontent.com/aboveproof/Nighty-VC-Manager/main/VCManager.py"
@@ -655,6 +655,10 @@ NK.scan();
             text = text.split(":", 1)[1].strip()
         text = text.strip("`\"' \t\r\n")
         return text
+
+    def is_valid_snowflake(value):
+        s = str(value or "").strip()
+        return s.isascii() and s.isdigit() and 15 <= len(s) <= 22
 
     def backup_broken_file(path):
         """Preserve an unreadable JSON file once per script generation."""
@@ -1523,6 +1527,13 @@ NK.scan();
             self.voice_session_started_at = None
             self.voice_session_guild_id = None
             self.voice_session_channel_id = None
+            self.watching_stream_key = None
+            self.watching_streamer_id = None
+            self.watching_streamer_name = ""
+            self._stream_ping_task = None
+            self._stream_lock = asyncio.Lock()
+            self._channel_streamers = {}
+            self._streamer_channel = {}
             self.guild_cache = []
             self.channel_cache = {}
             self.status = "Starting"
@@ -1603,10 +1614,23 @@ NK.scan();
                 vcs.sort(key=lambda item: (item["position"], item["name"].casefold()))
                 self.channel_cache[gid] = vcs
 
-            if self.user_id and isinstance(guild_obj.get("voice_states"), list):
+            if isinstance(guild_obj.get("voice_states"), list):
+                for old_ch in self.channel_cache.get(gid, []):
+                    old_cid = str(old_ch.get("id") or "")
+                    if old_cid:
+                        for stale_uid in self._channel_streamers.pop(old_cid, ()):
+                            if self._streamer_channel.get(stale_uid) == old_cid:
+                                self._streamer_channel.pop(stale_uid, None)
                 for vs in guild_obj["voice_states"]:
-                    if isinstance(vs, dict) and str(vs.get("user_id") or "") == self.user_id:
-                        cid = vs.get("channel_id")
+                    if not isinstance(vs, dict):
+                        continue
+                    vs_uid = str(vs.get("user_id") or "")
+                    cid = vs.get("channel_id")
+                    if cid and vs_uid and vs.get("self_stream"):
+                        cid_str = str(cid)
+                        self._channel_streamers.setdefault(cid_str, set()).add(vs_uid)
+                        self._streamer_channel[vs_uid] = cid_str
+                    if self.user_id and vs_uid == self.user_id:
                         if cid:
                             self.is_in_vc = True
                             self.current_guild_id = gid
@@ -2062,6 +2086,8 @@ NK.scan();
                 sc_id_s = str(sc_id)
                 if channel_id and sc_id_s != str(channel_id):
                     return False
+                if self.current_channel_id and str(self.current_channel_id) != sc_id_s:
+                    self._clear_watched_stream()
                 self.is_in_vc = True
                 self.current_guild_id = gid
                 self.current_channel_id = sc_id_s
@@ -2451,6 +2477,9 @@ NK.scan();
                             if self._last_heartbeat_sent_at > 0:
                                 self.latency_ms = max(0, int(round((now_mono - self._last_heartbeat_sent_at) * 1000)))
                         elif t == "READY":
+                            self._clear_watched_stream()
+                            self._channel_streamers.clear()
+                            self._streamer_channel.clear()
                             self.session_id = d.get("session_id")
                             resume_url = str(d.get("resume_gateway_url") or "").strip()
                             if resume_url:
@@ -2487,39 +2516,50 @@ NK.scan();
                                 elif self.desired_streaming and not self.is_streaming:
                                     self._schedule_stream_start()
                         elif t == "READY_SUPPLEMENTAL" and isinstance(d, dict):
-                            if self.user_id:
-                                for guild_sup in d.get("guilds") or []:
-                                    if not isinstance(guild_sup, dict):
+                            for guild_sup in d.get("guilds") or []:
+                                if not isinstance(guild_sup, dict):
+                                    continue
+                                sup_gid = str(guild_sup.get("id") or "")
+                                for vs in guild_sup.get("voice_states") or []:
+                                    if not isinstance(vs, dict):
                                         continue
-                                    sup_gid = str(guild_sup.get("id") or "")
-                                    for vs in guild_sup.get("voice_states") or []:
-                                        if not isinstance(vs, dict) or str(vs.get("user_id") or "") != self.user_id:
-                                            continue
-                                        sup_cid = vs.get("channel_id")
-                                        if sup_cid:
-                                            eff_gid = str(vs.get("guild_id") or sup_gid or self.desired_guild_id or "")
-                                            self.is_in_vc = True
-                                            self.current_guild_id = eff_gid or None
-                                            self.current_channel_id = str(sup_cid)
-                                            self.is_muted = bool(vs.get("self_mute", self.is_muted))
-                                            self.is_deafened = bool(vs.get("self_deaf", self.is_deafened))
-                                            self.is_streaming = bool(vs.get("self_stream", False))
-                                            self.is_camera_on = bool(vs.get("self_video", self.is_camera_on))
-                                            self._begin_voice_session(eff_gid, str(sup_cid))
-                                            if self.desired_channel_id and str(sup_cid) == str(self.desired_channel_id):
-                                                if self._restore_task and not self._restore_task.done():
-                                                    self._restore_task.cancel()
-                                                self._restore_task = None
-                                                if self.desired_streaming and not self.is_streaming:
-                                                    self._schedule_stream_start()
-                                            self._set_status("Connected")
+                                    vs_uid = str(vs.get("user_id") or "")
+                                    sup_cid = vs.get("channel_id")
+                                    if sup_cid and vs_uid and vs.get("self_stream"):
+                                        sup_cid_s = str(sup_cid)
+                                        self._channel_streamers.setdefault(sup_cid_s, set()).add(vs_uid)
+                                        self._streamer_channel[vs_uid] = sup_cid_s
+                                    if not self.user_id or vs_uid != self.user_id:
+                                        continue
+                                    if sup_cid:
+                                        eff_gid = str(vs.get("guild_id") or sup_gid or self.desired_guild_id or "")
+                                        self.is_in_vc = True
+                                        self.current_guild_id = eff_gid or None
+                                        self.current_channel_id = str(sup_cid)
+                                        self.is_muted = bool(vs.get("self_mute", self.is_muted))
+                                        self.is_deafened = bool(vs.get("self_deaf", self.is_deafened))
+                                        self.is_streaming = bool(vs.get("self_stream", False))
+                                        self.is_camera_on = bool(vs.get("self_video", self.is_camera_on))
+                                        self._begin_voice_session(eff_gid, str(sup_cid))
+                                        if self.desired_channel_id and str(sup_cid) == str(self.desired_channel_id):
+                                            if self._restore_task and not self._restore_task.done():
+                                                self._restore_task.cancel()
+                                            self._restore_task = None
+                                            if self.desired_streaming and not self.is_streaming:
+                                                self._schedule_stream_start()
+                                        self._set_status("Connected")
                         elif t == "GUILD_CREATE":
                             self._ingest_guild_payload(d)
                         elif t == "GUILD_DELETE" and isinstance(d, dict) and d.get("id"):
                             removed_gid = str(d["id"])
                             if not d.get("unavailable"):
                                 self.guild_cache = [g for g in self.guild_cache if g.get("id") != removed_gid]
-                                self.channel_cache.pop(removed_gid, None)
+                                for removed_ch in self.channel_cache.pop(removed_gid, []) or []:
+                                    rcid = str(removed_ch.get("id") or "")
+                                    if rcid:
+                                        for stale_uid in self._channel_streamers.pop(rcid, ()):
+                                            if self._streamer_channel.get(stale_uid) == rcid:
+                                                self._streamer_channel.pop(stale_uid, None)
                         elif t in ("CHANNEL_CREATE", "CHANNEL_UPDATE") and isinstance(d, dict) and d.get("guild_id"):
                             gid_str = str(d["guild_id"])
                             if int(d.get("type", -1)) in (2, 13):
@@ -2534,9 +2574,14 @@ NK.scan();
                                 self.channel_cache[gid_str] = ch_list
                         elif t == "CHANNEL_DELETE" and isinstance(d, dict) and d.get("guild_id"):
                             gid_str = str(d["guild_id"])
+                            del_cid = str(d.get("id") or "")
+                            if del_cid:
+                                for stale_uid in self._channel_streamers.pop(del_cid, ()):
+                                    if self._streamer_channel.get(stale_uid) == del_cid:
+                                        self._streamer_channel.pop(stale_uid, None)
                             if gid_str in self.channel_cache:
                                 self.channel_cache[gid_str] = [
-                                    c for c in self.channel_cache[gid_str] if c.get("id") != str(d.get("id"))
+                                    c for c in self.channel_cache[gid_str] if c.get("id") != del_cid
                                 ]
                         elif t == "RESUMED":
                             self._reconnect_attempts = 0
@@ -2564,8 +2609,50 @@ NK.scan();
                                 self._schedule_voice_restore(1.0)
                             else:
                                 self._set_status("Ready")
-                        elif t == "VOICE_STATE_UPDATE":
-                            if self.user_id and str(d.get("user_id")) == self.user_id:
+                        elif t == "STREAM_DELETE" and isinstance(d, dict):
+                            del_key = str(d.get("stream_key") or "")
+                            if del_key and del_key == self.watching_stream_key:
+                                self._clear_watched_stream()
+                                self._refresh_row()
+                        elif t == "VOICE_STATE_UPDATE" and isinstance(d, dict):
+                            vs_uid = str(d.get("user_id") or "")
+                            vs_cid_raw = d.get("channel_id")
+                            vs_cid_str = str(vs_cid_raw) if vs_cid_raw else None
+                            if vs_uid:
+                                cur_cid_str = str(self.current_channel_id or "")
+                                cur_ch_changed = False
+                                prev_s_cid = self._streamer_channel.get(vs_uid)
+                                is_now_streaming = bool(vs_cid_str and d.get("self_stream", False))
+                                if prev_s_cid and (not is_now_streaming or prev_s_cid != vs_cid_str):
+                                    s_set = self._channel_streamers.get(prev_s_cid)
+                                    if s_set:
+                                        s_set.discard(vs_uid)
+                                        if not s_set:
+                                            self._channel_streamers.pop(prev_s_cid, None)
+                                    self._streamer_channel.pop(vs_uid, None)
+                                    if self.is_in_vc and prev_s_cid == cur_cid_str:
+                                        cur_ch_changed = True
+                                if is_now_streaming:
+                                    s_set = self._channel_streamers.setdefault(vs_cid_str, set())
+                                    if vs_uid not in s_set:
+                                        s_set.add(vs_uid)
+                                        if self.is_in_vc and vs_cid_str == cur_cid_str:
+                                            cur_ch_changed = True
+                                    self._streamer_channel[vs_uid] = vs_cid_str
+                                if (
+                                    self.watching_streamer_id
+                                    and vs_uid == self.watching_streamer_id
+                                    and (
+                                        not vs_cid_str
+                                        or vs_cid_str != cur_cid_str
+                                        or not d.get("self_stream", False)
+                                    )
+                                ):
+                                    self._clear_watched_stream()
+                                    cur_ch_changed = True
+                                if cur_ch_changed:
+                                    self._refresh_row()
+                            if self.user_id and vs_uid == self.user_id:
                                 was_in_vc = self.is_in_vc
                                 previous_guild_id = self.current_guild_id
                                 previous_channel_id = self.current_channel_id
@@ -2590,6 +2677,7 @@ NK.scan();
                                     self.is_deafened = False
                                     self.is_streaming = False
                                     self.is_camera_on = False
+                                    self._clear_watched_stream()
                                     if self.desired_channel_id and self._can_auto_reconnect():
                                         self._unexpected_voice_losses += 1
                                         delay = min(3 * (2 ** min(self._unexpected_voice_losses - 1, 4)), 120)
@@ -2632,6 +2720,7 @@ NK.scan();
                                         and str(previous_channel_id) != str(channel_id)
                                     ):
                                         self._finish_voice_session("Moved")
+                                        self._clear_watched_stream()
                                     self._begin_voice_session(guild_id or previous_guild_id, channel_id)
                                     self._unexpected_voice_losses = 0
                                     self.is_muted = bool(d.get("self_mute", self.is_muted))
@@ -2743,6 +2832,7 @@ NK.scan();
                     self.is_in_vc = False
                     self.current_channel_id = None
                     self.current_guild_id = None
+                    self._clear_watched_stream()
                 if gateway_heartbeat_task and not gateway_heartbeat_task.done():
                     gateway_heartbeat_task.cancel()
                 if self.heartbeat_task is gateway_heartbeat_task:
@@ -2852,6 +2942,8 @@ NK.scan();
                 self._set_status("Join blocked", access_error)
                 return False
 
+            if self.watching_stream_key:
+                await self.stop_watching_stream(send_packet=bool(self.ws and not self.ws.closed))
             self.is_muted = bool(mute)
             self.is_deafened = bool(deaf)
             self.is_streaming = False
@@ -3057,9 +3149,119 @@ NK.scan();
                 )
             return True
 
+        def _clear_watched_stream(self):
+            if self._stream_ping_task and not self._stream_ping_task.done():
+                self._stream_ping_task.cancel()
+            self._stream_ping_task = None
+            self.watching_stream_key = None
+            self.watching_streamer_id = None
+            self.watching_streamer_name = ""
+
+        def _start_stream_ping(self, stream_key):
+            if self._stream_ping_task and not self._stream_ping_task.done():
+                self._stream_ping_task.cancel()
+
+            async def ping_loop():
+                try:
+                    while (
+                        not self._closing
+                        and not runtime_state.get("closed", False)
+                        and self.watching_stream_key == stream_key
+                        and self.is_in_vc
+                        and self.ws
+                        and not self.ws.closed
+                    ):
+                        await asyncio.sleep(30)
+                        if (
+                            self._closing
+                            or runtime_state.get("closed", False)
+                            or self.watching_stream_key != stream_key
+                            or not self.is_in_vc
+                            or not self.ws
+                            or self.ws.closed
+                        ):
+                            return
+                        await self.ws.send_json({
+                            "op": 21,
+                            "d": {"stream_key": stream_key},
+                        })
+                except asyncio.CancelledError:
+                    return
+                except Exception:
+                    return
+
+            self._stream_ping_task = safe_create_task(ping_loop())
+
+        async def _stop_watching_stream_unlocked(self, send_packet=True):
+            old_key = self.watching_stream_key
+            self._clear_watched_stream()
+            if send_packet and old_key and self.ws and not self.ws.closed:
+                try:
+                    await self.ws.send_json({
+                        "op": 19,
+                        "d": {"stream_key": old_key},
+                    })
+                except Exception as e:
+                    print(f"[VC Manager] Stream unwatch failed for {self.name}: {sanitize_log_text(e)}", type_="ERROR")
+            if old_key:
+                self._refresh_row()
+            return bool(old_key)
+
+        async def watch_stream(self, streamer_id, streamer_name=""):
+            sid = str(streamer_id or "").strip()
+            if not is_valid_snowflake(sid):
+                return False
+            async with self._stream_lock:
+                if (
+                    not self.is_in_vc
+                    or not is_valid_snowflake(self.current_guild_id)
+                    or not is_valid_snowflake(self.current_channel_id)
+                    or not self.ws
+                    or self.ws.closed
+                ):
+                    return False
+                if self.user_id and sid == str(self.user_id):
+                    return False
+                stream_key = f"guild:{self.current_guild_id}:{self.current_channel_id}:{sid}"
+                if self.watching_stream_key == stream_key:
+                    return True
+                if self.watching_stream_key:
+                    await self._stop_watching_stream_unlocked(send_packet=True)
+                # Re-validate after awaiting unwatch in case gateway closed or channel changed.
+                if (
+                    not self.is_in_vc
+                    or not is_valid_snowflake(self.current_guild_id)
+                    or not is_valid_snowflake(self.current_channel_id)
+                    or not self.ws
+                    or self.ws.closed
+                ):
+                    return False
+                stream_key = f"guild:{self.current_guild_id}:{self.current_channel_id}:{sid}"
+                try:
+                    await self.ws.send_json({
+                        "op": 20,
+                        "d": {"stream_key": stream_key},
+                    })
+                except Exception as e:
+                    print(f"[VC Manager] Stream watch failed for {self.name}: {sanitize_log_text(e)}", type_="ERROR")
+                    return False
+                clean_name = re.sub(r"[\r\n`*_~|<>]+", " ", str(streamer_name or "")).strip()[:80]
+                self.watching_stream_key = stream_key
+                self.watching_streamer_id = sid
+                self.watching_streamer_name = clean_name
+                self._start_stream_ping(stream_key)
+                self._refresh_row()
+                return True
+
+        async def stop_watching_stream(self, send_packet=True):
+            async with self._stream_lock:
+                return await self._stop_watching_stream_unlocked(send_packet=send_packet)
+
         async def leave_vc(self):
             was_pending = bool(self.desired_channel_id)
             leave_guild_id = self.current_guild_id or self.desired_guild_id
+            if self.watching_stream_key:
+                await self.stop_watching_stream(send_packet=bool(self.ws and not self.ws.closed))
             self.clear_desired_voice()
             saved = False
             for attempt in range(3):
@@ -3126,6 +3328,9 @@ NK.scan();
                 self._restore_task.cancel()
             if self._stream_start_task:
                 self._stream_start_task.cancel()
+            self._clear_watched_stream()
+            self._channel_streamers.clear()
+            self._streamer_channel.clear()
             if self.ws and not self.ws.closed:
                 await self.ws.close()
             if self.http_session and not self.http_session.closed:
@@ -5347,11 +5552,15 @@ NK.scan();
         @vc_group.command(
             name="alts",
             description="Monitor, verify, or control all managed alt accounts",
-            describe={"action": "Status, join all, leave all, reconnect all, or health-check all tokens"}
+            describe={
+                "action": "Status, join all, leave all, reconnect all, check all, watch stream, or unwatch",
+                "target": "Streamer user ID or @mention (optional for watch)",
+            }
         )
         async def slash_vc_alts(
             ctx,
-            action: Literal["status", "join_all", "leave_all", "reconnect_all", "check_all"] = "status",
+            action: Literal["status", "join_all", "leave_all", "reconnect_all", "check_all", "watch", "unwatch"] = "status",
+            target: Optional[str] = None,
         ):
             if not await slash_owner_only(ctx):
                 return
@@ -5375,7 +5584,7 @@ NK.scan();
                     if client.is_in_vc and client.current_channel_id:
                         _, ch_name = client._voice_target_names(client.current_guild_id, client.current_channel_id)
                         state = f"Connected to {format_channel_name(ch_name)}"
-                    lines.append(f"- **{client.name}**: {state}{ping_part}{uptime_part}")
+                    lines.append(f"- **{client.name}**: {state}{ping_part}{uptime_part}" + (f" · Viewing `{client.watching_streamer_name or client.watching_streamer_id}`" if client.watching_streamer_id else ""))
                 reconn_label = "Enabled" if is_alt_auto_reconnect else "Disabled"
                 await ctx.send_v2(
                     "Managed Accounts",
@@ -5450,6 +5659,71 @@ NK.scan();
                 if flagged_lines:
                     summary += "\n\n**Flagged:**\n" + "\n".join(flagged_lines)
                 await ctx.send_v2("Token Health Check", summary)
+                return
+
+            if action == "watch":
+                cur_vc = get_current_voice_channel()
+                target_uid = None
+                target_name = ""
+                if target is not None and str(target).strip():
+                    digits = re.sub(r"[^0-9]+", "", str(target))
+                    if not is_valid_snowflake(digits):
+                        return await ctx.send_v2("View Stream", "Invalid target. Pass a valid user ID or @mention.")
+                    target_uid = digits
+                if not target_uid and cur_vc:
+                    p_entries, _ = get_channel_participant_entries(cur_vc)
+                    streamer = next((p for p in p_entries if "Stream" in (p.get("flags") or [])), None)
+                    if streamer:
+                        target_uid = str(streamer.get("id") or "")
+                        target_name = str(streamer.get("name") or "")
+                if not target_uid:
+                    return await ctx.send_v2("View Stream", "No active stream found. Pass a streamer user ID or join a channel with an active stream.")
+                target_cid = str(cur_vc.id) if cur_vc else None
+                if cur_vc and not target_name:
+                    m_obj = cur_vc.guild.get_member(int(target_uid)) if getattr(cur_vc, "guild", None) else None
+                    if m_obj:
+                        target_name = str(getattr(m_obj, "display_name", getattr(m_obj, "name", "")))
+                if not target_name and hasattr(bot, "get_user"):
+                    u_obj = bot.get_user(int(target_uid))
+                    if u_obj:
+                        target_name = str(getattr(u_obj, "display_name", getattr(u_obj, "name", "")))
+
+                def _has_target_stream(cl):
+                    ccid_s = str(cl.current_channel_id or "")
+                    if not ccid_s:
+                        return False
+                    if target_uid in cl._channel_streamers.get(ccid_s, ()):
+                        return True
+                    ch_obj = bot.get_channel(int(ccid_s)) if ccid_s.isascii() and ccid_s.isdigit() else None
+                    if ch_obj:
+                        entries, _ = get_channel_participant_entries(ch_obj)
+                        return any(str(e.get("id") or "") == target_uid and "Stream" in (e.get("flags") or []) for e in entries)
+                    return False
+
+                eligible = [
+                    c for c in token_clients.values()
+                    if c.is_in_vc
+                    and c.current_channel_id
+                    and str(c.user_id or "") != target_uid
+                    and (str(c.current_channel_id) == target_cid if target_cid else _has_target_stream(c))
+                ]
+                if not eligible:
+                    return await ctx.send_v2("View Stream", "No managed accounts are connected to that streamer's voice channel.")
+                results = await asyncio.gather(*(c.watch_stream(target_uid, target_name) for c in eligible), return_exceptions=True)
+                ok_count = sum(r is True for r in results)
+                update_token_table_rows()
+                safe_label = re.sub(r"[\r\n`*_~|<>]+", " ", str(target_name or target_uid)).strip()[:80] or target_uid
+                await ctx.send_v2("View Stream", f"**{ok_count} / {len(eligible)}** managed account(s) now viewing **{safe_label}**'s stream.")
+                return
+
+            if action == "unwatch":
+                watching = [c for c in token_clients.values() if c.watching_stream_key]
+                if not watching:
+                    return await ctx.send_v2("View Stream", "No managed accounts are viewing a stream.")
+                results = await asyncio.gather(*(c.stop_watching_stream(send_packet=True) for c in watching), return_exceptions=True)
+                ok_count = sum(r is True for r in results)
+                update_token_table_rows()
+                await ctx.send_v2("View Stream", f"Stopped **{ok_count} / {len(watching)}** managed account(s) from viewing streams.")
 
         @vc_group.command(
             name="lock",
@@ -6342,7 +6616,7 @@ const createDropdown = (mountEl, opts) => {
     CONN_HTML = r"""
 <div class="stack conn-wrap">
   <div class="between">
-    <h3 class="card-h">VC Manager <span class="count-pill" id="c-ver">v5.0.0</span></h3>
+    <h3 class="card-h">VC Manager <span class="count-pill" id="c-ver">v5.1.0</span></h3>
     <button type="button" class="btn sm" id="c-ref">Refresh</button>
   </div>
   <div class="field">
@@ -6380,7 +6654,7 @@ const chDD = createDropdown(nk.$('#c-ch-dd'), {
 const apply = st => {
   if (!st) return;
   S = st;
-  nk.$('#c-ver').textContent = 'v' + (S.version || '5.0.0');
+  nk.$('#c-ver').textContent = 'v' + (S.version || '5.1.0');
   nk.$('#c-join').disabled = !!S.connected;
   nk.$('#c-leave').disabled = !S.connected;
 
@@ -6520,6 +6794,16 @@ const draw = () => {
     st.textContent = flags.length ? flags.map(shortFlag).join(' · ') : 'Active';
     st.title = flags.length ? flags.join(' | ') : 'Active';
     const acts = document.createElement('div'); acts.className = 'pacts';
+    if (flags.includes('Stream')) {
+      const chId = String(S.channel_id || '');
+      const altsHere = (Array.isArray(S.accounts) ? S.accounts : []).filter(a => a.connected && String(a.channel_id || '') === chId && String(a.account_id || '') !== String(p.id || ''));
+      const watchingAll = altsHere.length > 0 && altsHere.every(a => String(a.watching_id || '') === String(p.id || ''));
+      const vb = document.createElement('button'); vb.type = 'button'; vb.className = 'pact';
+      vb.textContent = watchingAll ? 'Stop' : 'View';
+      vb.title = watchingAll ? 'Stop alts viewing stream' : 'Have connected alts view stream';
+      vb.onclick = e => { e.stopPropagation(); nk.call('alts_view_stream', p.id); };
+      acts.append(vb);
+    }
     const fb = document.createElement('button'); fb.type = 'button'; fb.className = 'pact'; fb.textContent = 'Follow';
     fb.onclick = e => { e.stopPropagation(); nk.call('quick_follow', p.id); };
     const wb = document.createElement('button'); wb.type = 'button'; wb.className = 'pact'; wb.textContent = 'Watch';
@@ -7252,6 +7536,17 @@ const openMenu = (acct, anchor) => {
   const sep = () => { const d = document.createElement('div'); d.className = 'msep'; m.appendChild(d); };
   const lbl = t => { const d = document.createElement('div'); d.className = 'mlbl'; d.textContent = t; m.appendChild(d); };
 
+  if (acct.connected) {
+    if (acct.watching_id) {
+      item('Stop Viewing Stream', { action: 'stop_watch' }, '', acct.watching_name || acct.watching_id);
+    }
+    const streamers = Array.isArray(acct.channel_streamers) ? acct.channel_streamers : [];
+    if (streamers.length) {
+      sep(); lbl('View Stream');
+      streamers.forEach(s => item(s.name || s.id, { action: 'watch_stream', streamer_id: s.id, streamer_name: s.name || '' }, '', acct.watching_id === s.id ? 'Viewing' : ''));
+    }
+    if (acct.watching_id || streamers.length) sep();
+  }
   item('Reconnect Gateway', { action: 'reconnect' });
   item('Auto-Reconnect', { action: 'cycle_reconn' }, '', acct.auto_reconnect_override === null ? 'Global' : (acct.auto_reconnect_override ? 'On' : 'Off'));
   item('Channel Lock', { action: 'toggle_lock' }, '', acct.lock_channel ? 'On' : 'Off');
@@ -7300,6 +7595,11 @@ const draw = () => {
     const ch = document.createElement('span'); ch.className = 'aname'; ch.style.fontSize = '12.5px'; ch.textContent = a.channel || '-';
     const sv = document.createElement('span'); sv.className = 'asub'; sv.textContent = a.server || '-';
     c2.append(ch, sv);
+    if (a.watching_id) {
+      const vw = document.createElement('span'); vw.className = 'asub'; vw.style.color = '#60a5fa';
+      vw.textContent = `Viewing ${a.watching_name || a.watching_id}`;
+      c2.appendChild(vw);
+    }
 
     const c3 = document.createElement('div'); c3.className = 'ameta';
     const sl = String(a.status || '').toLowerCase();
@@ -7445,6 +7745,23 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
                 if (client and in_vc and isinstance(client.voice_session_started_at, datetime))
                 else None
             )
+            ch_streamers = []
+            if client and in_vc and client.current_channel_id:
+                ccid_str = str(client.current_channel_id)
+                self_uid = str(client.user_id or "")
+                seen_sids = {}
+                ch_obj = bot.get_channel(int(ccid_str)) if ccid_str.isdigit() else None
+                if ch_obj:
+                    p_entries, _ = get_channel_participant_entries(ch_obj)
+                    for pe in p_entries:
+                        pid_s = str(pe.get("id") or "")
+                        if pid_s and pid_s != self_uid and "Stream" in (pe.get("flags") or []):
+                            seen_sids[pid_s] = str(pe.get("name") or pid_s)
+                for sid_s in client._channel_streamers.get(ccid_str, set()):
+                    if sid_s and sid_s != self_uid and sid_s not in seen_sids:
+                        u_obj = bot.get_user(int(sid_s)) if sid_s.isdigit() and hasattr(bot, "get_user") else None
+                        seen_sids[sid_s] = str(getattr(u_obj, "display_name", getattr(u_obj, "name", sid_s))) if u_obj else sid_s
+                ch_streamers = [{"id": k, "name": v} for k, v in seen_sids.items()]
             rows.append({
                 "id": tid,
                 "account_id": str(client.user_id) if (client and client.user_id) else str(item.get("user_id") or f"{tid[:8]}..."),
@@ -7452,6 +7769,7 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
                 "avatar_url": getattr(client, "avatar_url", "") if client else "",
                 "server": server_info,
                 "channel": ch_info,
+                "channel_id": str(client.current_channel_id or "") if (client and in_vc) else "",
                 "status": status_val,
                 "error": error_val,
                 "ping_ms": getattr(client, "latency_ms", None) if client else None,
@@ -7462,6 +7780,9 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
                 "deafened": bool(client.is_deafened) if client else False,
                 "streaming": bool(client.desired_streaming) if client else False,
                 "camera_on": bool(client.is_camera_on) if client else False,
+                "watching_id": str(client.watching_streamer_id or "") if client else "",
+                "watching_name": str(client.watching_streamer_name or "") if client else "",
+                "channel_streamers": ch_streamers,
                 "platform": getattr(client, "platform", item.get("platform", "desktop")),
                 "presence_status": getattr(client, "presence_status", item.get("presence_status", "online")),
                 "auto_reconnect_override": getattr(client, "auto_reconnect_override", None) if client else None,
@@ -8082,6 +8403,12 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
             cached_entry = prof_cache.get(cache_key)
             cached_rich = cached_entry[1] if (cached_entry and (time.monotonic() - cached_entry[0]) < 300.0) else None
 
+            eligible_view_alts = [
+                c for c in token_clients.values()
+                if c.is_in_vc
+                and str(c.current_channel_id or "") == str(cur.id)
+                and str(c.user_id or "") != str(member.id)
+            ]
             pdata = {
                 "user_id": str(member.id),
                 "display_name": str(getattr(member, "display_name", getattr(member, "global_name", uname))),
@@ -8098,6 +8425,11 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
                 "roles": roles,
                 "connections": (cached_rich or {}).get("connections", []),
                 "voice_state": " | ".join(state_names) if state_names else "Active",
+                "is_streaming": "Stream" in state_names,
+                "alts_watching": bool(eligible_view_alts) and all(
+                    str(c.watching_streamer_id or "") == str(member.id)
+                    for c in eligible_view_alts
+                ),
                 "created_at": getattr(member, "created_at", None).strftime("%b %d, %Y") if getattr(member, "created_at", None) else "-",
                 "joined_at": getattr(member, "joined_at", None).strftime("%b %d, %Y") if getattr(member, "joined_at", None) else "-",
                 "shared_count": len(shared),
@@ -8140,6 +8472,7 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
               <div class="pr-top-row">
                 <div class="pr-av-wrap"><img class="pr-av" id="pr-av" alt="" /><img class="pr-dec" id="pr-dec" hidden alt="" /></div>
                 <div class="pr-acts">
+                  <button type="button" class="p-btn primary" id="pr-view" hidden>Alts View</button>
                   <button type="button" class="p-btn primary" id="pr-follow">Follow</button>
                   <button type="button" class="p-btn" id="pr-watch">Watch</button>
                   <button type="button" class="p-btn" id="pr-copy">Copy ID</button>
@@ -8254,6 +8587,12 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
               nk.$('#pr-bio').textContent = 'Loading profile details...';
             }}
             nk.on(m => {{ if (m && m.type === 'hydrate' && m.user_id === p.user_id) applyRich(m.data); }});
+            if (p.is_streaming) {{
+              const vb = nk.$('#pr-view');
+              vb.hidden = false;
+              vb.textContent = p.alts_watching ? 'Stop Alts' : 'Alts View';
+              vb.onclick = () => {{ nk.call('alts_view_stream', p.user_id); nk.close(); }};
+            }}
             nk.$('#pr-follow').onclick = () => {{ nk.call('follow', p.user_id); nk.close(); }};
             nk.$('#pr-watch').onclick = () => {{ nk.call('watch', p.user_id); nk.close(); }};
             nk.$('#pr-copy').onclick = function() {{
@@ -8273,6 +8612,7 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
                 on={
                     "follow": nk_quick_follow,
                     "watch": nk_watch_add,
+                    "alts_view_stream": nk_alts_view_stream,
                 },
             )
 
@@ -9211,6 +9551,61 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
             tab.toast("Platform", f"Switching {client.name} to {val}...", "INFO")
             await client.set_platform(val)
             push_dashboard_state()
+        elif act == "watch_stream":
+            sid = str(payload.get("streamer_id") or "").strip()
+            sname = str(payload.get("streamer_name") or "").strip()
+            if not is_valid_snowflake(sid):
+                return
+            ok = await client.watch_stream(sid, sname)
+            push_dashboard_state()
+            if ok:
+                tab.toast("Viewing Stream", f"{client.name} is now viewing {sname or sid}.", "SUCCESS")
+            else:
+                tab.toast("View Failed", f"{client.name} could not join that stream.", "ERROR")
+        elif act == "stop_watch":
+            stopped = await client.stop_watching_stream(send_packet=True)
+            push_dashboard_state()
+            if stopped:
+                tab.toast("Stopped Viewing", f"{client.name} left the stream.", "INFO")
+
+    async def nk_alts_view_stream(user_id):
+        sid = str(user_id or "").strip()
+        if not is_valid_snowflake(sid):
+            return
+        now_m = time.monotonic()
+        if runtime_state.get("alts_view_inflight") or (now_m - float(runtime_state.get("alts_view_last_at", 0.0))) < 0.8:
+            return
+        cur = get_current_voice_channel()
+        if not cur:
+            tab.toast("Not connected", "Join a voice channel first.", "ERROR")
+            return
+        cur_cid = str(cur.id)
+        guild = getattr(cur, "guild", None)
+        m_obj = guild.get_member(int(sid)) if guild else None
+        sname = str(getattr(m_obj, "display_name", getattr(m_obj, "name", ""))) if m_obj else ""
+        eligible = [
+            c for c in token_clients.values()
+            if c.is_in_vc and str(c.current_channel_id or "") == cur_cid and str(c.user_id or "") != sid
+        ]
+        if not eligible:
+            tab.toast("No alts in channel", "Connect at least one managed account to this voice channel first.", "ERROR")
+            return
+        runtime_state["alts_view_inflight"] = True
+        runtime_state["alts_view_last_at"] = now_m
+        try:
+            all_watching = all(str(c.watching_streamer_id or "") == sid for c in eligible)
+            if all_watching:
+                res = await asyncio.gather(*(c.stop_watching_stream(send_packet=True) for c in eligible), return_exceptions=True)
+                ok_c = sum(r is True for r in res)
+                push_dashboard_state()
+                tab.toast("Stopped Viewing", f"Stopped {ok_c} / {len(eligible)} account(s) from viewing {sname or sid}.", "INFO")
+            else:
+                res = await asyncio.gather(*(c.watch_stream(sid, sname) for c in eligible), return_exceptions=True)
+                ok_c = sum(r is True for r in res)
+                push_dashboard_state()
+                tab.toast("Viewing Stream", f"{ok_c} / {len(eligible)} account(s) now viewing {sname or sid}.", "SUCCESS" if ok_c else "ERROR")
+        finally:
+            runtime_state["alts_view_inflight"] = False
 
     def nk_get_state():
         st = build_dashboard_state()
@@ -9231,6 +9626,7 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
         "set_auto": nk_set_auto,
         "set_follow_target": nk_set_follow_target,
         "quick_follow": nk_quick_follow,
+        "alts_view_stream": nk_alts_view_stream,
         "save_timer": nk_save_timer,
         "preset_save": nk_preset_save,
         "preset_load": nk_preset_load,
@@ -9261,7 +9657,7 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
         return {k: DASH_HANDLERS[k] for k in keys if k in DASH_HANDLERS}
 
     nk_view(conn_card, "vc_conn", html=CONN_HTML, css=CONN_CSS, js=CONN_JS, on=_pick("get_state", "select_server", "select_channel", "join_voice", "load_full", "leave_voice", "refresh_servers"), mode="shadow")
-    nk_view(parts_card, "vc_parts", html=PARTS_HTML, css=PARTS_CSS, js=PARTS_JS, on=_pick("get_state", "open_profile", "quick_follow", "watch_add"), mode="shadow")
+    nk_view(parts_card, "vc_parts", html=PARTS_HTML, css=PARTS_CSS, js=PARTS_JS, on=_pick("get_state", "open_profile", "quick_follow", "watch_add", "alts_view_stream"), mode="shadow")
     nk_view(vstatus_card, "vc_vstatus", html=VSTATUS_HTML, css=VSTATUS_CSS, js=VSTATUS_JS, on=_pick("get_state", "open_channel_info", "open_logs", "open_analytics"), mode="shadow")
     nk_view(cstatus_card, "vc_cstatus", html=CSTATUS_HTML, css=CSTATUS_CSS, js=CSTATUS_JS, on=_pick("get_state", "set_channel_status", "clear_channel_status"), mode="shadow")
     nk_view(controls_card, "vc_ctrls", html=CTRLS_HTML, css=CTRLS_CSS, js=CTRLS_JS, on=_pick("get_state", "set_control"), mode="shadow")
