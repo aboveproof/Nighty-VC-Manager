@@ -4,7 +4,7 @@
 
 Voice controls, session tracking, automation, slash commands, and multi-account connections for Nighty.
 
-[![Version](https://img.shields.io/badge/version-5.2.0-5865F2?style=flat-square)](./VCManager.py)
+[![Version](https://img.shields.io/badge/version-5.2.1-5865F2?style=flat-square)](./VCManager.py)
 [![NightyScript](https://img.shields.io/badge/NightyScript-5.1-111827?style=flat-square)](https://github.com/aboveproof/nighty-docs)
 [![Python](https://img.shields.io/badge/Python-3.14-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)](https://github.com/aboveproof/Nighty-VC-Manager/blob/main/LICENSE)
@@ -20,7 +20,15 @@ You control your primary Nighty account and optional secondary accounts from one
 > [!WARNING]
 > Nighty is a Discord selfbot. Selfbots and user-account automation can violate Discord's Terms of Service and put accounts at risk. This project is unaffiliated with Discord or Nighty. You assume responsibility for your usage.
 
-## Changelog (v5.2.0)
+## Changelog (v5.2.1)
+
+### 1-Click Script Updater
+- Added an **Update Now** button inside the **Update Available** popup alongside **Open GitHub** and **Dismiss**.
+- Added active script file detection inside Nighty's `scripts` folder (works even when renamed, such as `Untitled_1.py`).
+- Added UTF-8, repository marker, version, and Python `compile()` syntax validation before replacing the file, with an automatic `.py.bak` backup in `scripts/json/` and an atomic `.tmp` swap.
+
+<details>
+<summary><strong>Previous Release: v5.2.0</strong></summary>
 
 ### TLS Spoofing, Client Identity & VR Platform
 - Added `curl_cffi` Chrome TLS impersonation and persistent per-account cookie jars (`__dcfduid` / `__sdcfduid`) across alt REST requests (`verify_discord_token`, `_api_get`, `_channel_access_error`) and primary voice-channel status updates, with fallback to generic `"chrome"` and `aiohttp`.
@@ -34,6 +42,8 @@ You control your primary Nighty account and optional secondary accounts from one
 - Added a shared `bulk_action_busy` lock and `1.0s` cooldown across UI and slash bulk account actions.
 - Prevented `start_gateway()` from resurrecting closed clients, closed `tls_session` and cancelled `_stream_ping_task` on hot-reload, and preserved undecryptable Windows DPAPI blobs on disk instead of wiping them on save.
 - Enforced `is_valid_snowflake()` in `fetch_voice_channels()`, added `allow_redirects=False` to update checks, and removed remaining `-ly` adverbs from user-facing error strings.
+
+</details>
 
 <details>
 <summary><strong>Previous Release: v5.1.0</strong></summary>

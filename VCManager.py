@@ -3,7 +3,7 @@
 # Voice controls, session data, and multi-token account management for Nighty
 
 @nightyScript(
-    name="VC Manager v5.2.0",
+    name="VC Manager v5.2.1",
     author="@rico, @snowy, @factz",
     description="Manage voice connections, alt accounts, watchlist, channel sniper, analytics, and presets.",
     usage="/vc <join|load|leave|mute|deafen|stream|camera|alts|lock|follow|watch|snipe|timer|preset|list|history|status|stats|analytics|settings|help>"
@@ -80,7 +80,7 @@ def vc_manager_farm_script():
         )
         return
 
-    SCRIPT_VERSION = "5.2.0"
+    SCRIPT_VERSION = "5.2.1"
     PROJECT_URL = "https://github.com/aboveproof/Nighty-VC-Manager"
     VERSION_SOURCE_URL = (
         "https://raw.githubusercontent.com/aboveproof/Nighty-VC-Manager/main/VCManager.py"
@@ -6995,7 +6995,7 @@ const createDropdown = (mountEl, opts) => {
     CONN_HTML = r"""
 <div class="stack conn-wrap">
   <div class="between">
-    <h3 class="card-h">VC Manager <span class="count-pill" id="c-ver">v5.2.0</span></h3>
+    <h3 class="card-h">VC Manager <span class="count-pill" id="c-ver">v5.2.1</span></h3>
     <button type="button" class="btn sm" id="c-ref">Refresh</button>
   </div>
   <div class="field">
@@ -7033,7 +7033,7 @@ const chDD = createDropdown(nk.$('#c-ch-dd'), {
 const apply = st => {
   if (!st) return;
   S = st;
-  nk.$('#c-ver').textContent = 'v' + (S.version || '5.2.0');
+  nk.$('#c-ver').textContent = 'v' + (S.version || '5.2.1');
   nk.$('#c-join').disabled = !!S.connected;
   nk.$('#c-leave').disabled = !S.connected;
 
@@ -10118,6 +10118,114 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
         parts = [int(part) for part in re.findall(r"\d+", str(value or ""))[:3]]
         return tuple((parts + [0, 0, 0])[:3])
 
+    def _locate_current_script_file():
+        try:
+            scripts_root = Path(getScriptsPath()).resolve()
+        except Exception:
+            return None
+        if not scripts_root.is_dir():
+            return None
+        cur_file = globals().get("__file__")
+        if cur_file:
+            try:
+                p = Path(cur_file).resolve()
+                if p.is_file() and p.suffix.lower() == ".py" and p.parent == scripts_root:
+                    return p
+            except Exception:
+                pass
+        fallback = None
+        for cand in sorted(scripts_root.glob("*.py")):
+            try:
+                rp = cand.resolve()
+                if rp.parent != scripts_root or not rp.is_file():
+                    continue
+                head = rp.read_text(encoding="utf-8", errors="ignore")
+                if "def vc_manager_farm_script():" not in head or "aboveproof/Nighty-VC-Manager" not in head:
+                    continue
+                if f'SCRIPT_VERSION = "{SCRIPT_VERSION}"' in head or f"SCRIPT_VERSION = '{SCRIPT_VERSION}'" in head:
+                    return rp
+                if fallback is None:
+                    fallback = rp
+            except Exception:
+                continue
+        return fallback
+
+    async def _apply_script_update(expected_version=""):
+        if runtime_state.get("update_inflight"):
+            return {"ok": False, "message": "An update is already running."}
+        runtime_state["update_inflight"] = True
+        try:
+            target_path = _locate_current_script_file()
+            if target_path is None:
+                return {
+                    "ok": False,
+                    "message": "Could not locate your script file in Nighty's scripts folder. Download it from GitHub instead.",
+                }
+            timeout = aiohttp.ClientTimeout(total=30)
+            headers = {"User-Agent": f"Nighty-VC-Manager/{SCRIPT_VERSION}"}
+            async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
+                async with session.get(VERSION_SOURCE_URL, allow_redirects=False) as response:
+                    if response.status != 200:
+                        return {"ok": False, "message": f"GitHub returned HTTP {response.status}. Try again later."}
+                    new_bytes = await response.read()
+            try:
+                new_source = new_bytes.decode("utf-8")
+            except UnicodeDecodeError:
+                return {"ok": False, "message": "Downloaded file is not valid UTF-8. Update cancelled."}
+            if (
+                "@nightyScript(" not in new_source
+                or "def vc_manager_farm_script():" not in new_source
+                or "aboveproof/Nighty-VC-Manager" not in new_source
+            ):
+                return {"ok": False, "message": "Downloaded file did not match VC Manager markers. Update cancelled."}
+            m_ver = re.search(r'^\s*SCRIPT_VERSION\s*=\s*["\']([^"\']+)["\']', new_source, re.MULTILINE)
+            if not m_ver:
+                return {"ok": False, "message": "Could not read version from downloaded script. Update cancelled."}
+            dl_ver = m_ver.group(1).strip()
+            if version_tuple(dl_ver) <= version_tuple(SCRIPT_VERSION):
+                return {"ok": False, "message": f"You already have v{SCRIPT_VERSION} (remote is v{dl_ver})."}
+            try:
+                compile(new_source, "<vc_manager_update>", "exec")
+            except SyntaxError as syn_err:
+                return {"ok": False, "message": f"Downloaded script failed syntax check ({syn_err.msg}). Update cancelled."}
+
+            # Save backup in scripts/json/ as .bak so Nighty will not double-load it.
+            try:
+                backup_dir = VC_DATA_PATH.parent
+                backup_dir.mkdir(parents=True, exist_ok=True)
+                safe_old = re.sub(r"[^A-Za-z0-9._-]+", "_", SCRIPT_VERSION)
+                backup_path = backup_dir / f"VCManager_v{safe_old}.py.bak"
+                shutil.copy2(target_path, backup_path)
+            except Exception as bak_err:
+                print(f"[VC Manager] Could not write pre-update backup: {sanitize_log_text(bak_err)}", type_="ERROR")
+
+            tmp_path = target_path.with_name(f".{target_path.stem}.{uuid.uuid4().hex[:8]}.tmp")
+            try:
+                with open(tmp_path, "wb") as f:
+                    f.write(new_bytes)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp_path, target_path)
+            except Exception as write_err:
+                try:
+                    if tmp_path.exists():
+                        tmp_path.unlink()
+                except Exception:
+                    pass
+                print(f"[VC Manager] Failed to write updated script: {sanitize_log_text(write_err)}", type_="ERROR")
+                return {"ok": False, "message": "Could not overwrite the script file. Check folder permissions."}
+
+            msg = f"Updated {target_path.name} to v{dl_ver}. Reload the script in Nighty (or restart Nighty) to apply."
+            tab.toast("Update Installed", msg, "SUCCESS")
+            return {"ok": True, "message": msg, "version": dl_ver}
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:
+            print(f"[VC Manager] Auto-update failed: {sanitize_log_text(err)}", type_="ERROR")
+            return {"ok": False, "message": "Download failed. Check your connection or open GitHub."}
+        finally:
+            runtime_state["update_inflight"] = False
+
     async def check_for_script_update():
         await asyncio.sleep(1.5)
         timeout = aiohttp.ClientTimeout(total=12)
@@ -10140,17 +10248,56 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
             if version_tuple(latest_version) <= version_tuple(SCRIPT_VERSION):
                 return
             u_html = f"""
-            <div class="p-card" style="width:min(420px,calc(100vw - 32px))">
+            <div class="p-card" style="width:min(440px,calc(100vw - 32px))">
               <div class="p-head"><h3 class="p-title">Update Available</h3><button type="button" class="p-btn" id="u-close">Dismiss</button></div>
               <div style="font-size:13px;color:#cbd5e1;line-height:1.5;">
                 VC Manager <strong>v{nk_esc(latest_version)}</strong> is available on GitHub (you have v{nk_esc(SCRIPT_VERSION)}).
               </div>
-              <div style="display:flex;justify-content:flex-end;gap:8px;">
-                <a href="{nk_esc(PROJECT_URL)}" target="_blank" rel="noopener noreferrer" class="p-btn primary" style="text-decoration:none;">Open GitHub</a>
+              <div id="u-status" style="font-size:12px;color:#94a3b8;min-height:16px;" hidden></div>
+              <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
+                <a href="{nk_esc(PROJECT_URL)}" target="_blank" rel="noopener noreferrer" class="p-btn" style="text-decoration:none;">Open GitHub</a>
+                <button type="button" class="p-btn primary" id="u-install">Update Now</button>
               </div>
             </div>
             """
-            nk_popup("vc_update_pop", u_html, css=POPUP_BASE_CSS, js="nk.$('#u-close').onclick=()=>nk.close();")
+            u_js = """
+            nk.$('#u-close').onclick = () => nk.close();
+            nk.$('#u-install').onclick = async function() {
+              const btn = this;
+              const st = nk.$('#u-status');
+              if (btn.disabled) return;
+              btn.disabled = true;
+              btn.textContent = 'Updating...';
+              st.hidden = false;
+              st.style.color = '#94a3b8';
+              st.textContent = 'Downloading update from GitHub...';
+              try {
+                const res = await nk.call('run_update');
+                if (res && res.ok) {
+                  st.style.color = '#4ade80';
+                  st.textContent = res.message || 'Update installed. Reload the script in Nighty.';
+                  btn.textContent = 'Updated';
+                } else {
+                  st.style.color = '#fca5a5';
+                  st.textContent = (res && res.message) || 'Update failed. Try Open GitHub instead.';
+                  btn.disabled = false;
+                  btn.textContent = 'Retry Update';
+                }
+              } catch (e) {
+                st.style.color = '#fca5a5';
+                st.textContent = 'Update failed. Try Open GitHub instead.';
+                btn.disabled = false;
+                btn.textContent = 'Retry Update';
+              }
+            };
+            """
+            nk_popup(
+                "vc_update_pop",
+                u_html,
+                css=POPUP_BASE_CSS,
+                js=u_js,
+                on={"run_update": lambda: _apply_script_update(latest_version)},
+            )
         except asyncio.CancelledError:
             raise
         except Exception:
