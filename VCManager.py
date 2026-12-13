@@ -3,7 +3,7 @@
 # Voice controls, session data, and multi-token account management for Nighty
 
 @nightyScript(
-    name="VC Manager v5.2.1",
+    name="VC Manager v5.3.0",
     author="@rico, @snowy, @factz",
     description="Manage voice connections, alt accounts, watchlist, channel sniper, analytics, and presets.",
     usage="/vc <join|load|leave|mute|deafen|stream|camera|alts|lock|follow|watch|snipe|timer|preset|list|history|status|stats|analytics|settings|help>"
@@ -55,6 +55,7 @@ def vc_manager_farm_script():
     import asyncio
     import base64
     import copy
+    import csv
     import functools
     import inspect
     import json
@@ -66,7 +67,7 @@ def vc_manager_farm_script():
     import threading
     import time
     import uuid
-    from datetime import datetime
+    from datetime import datetime, timedelta
     from pathlib import Path
     from typing import Literal, Optional
     from urllib.parse import quote, urlparse
@@ -80,7 +81,7 @@ def vc_manager_farm_script():
         )
         return
 
-    SCRIPT_VERSION = "5.2.1"
+    SCRIPT_VERSION = "5.3.0"
     PROJECT_URL = "https://github.com/aboveproof/Nighty-VC-Manager"
     VERSION_SOURCE_URL = (
         "https://raw.githubusercontent.com/aboveproof/Nighty-VC-Manager/main/VCManager.py"
@@ -1017,6 +1018,14 @@ NK.scan();
     is_activity_alerts = False
     is_auto_follow = False
     follow_target_id = ""
+    is_auto_view_stream = False
+    auto_view_target_id = ""
+    pacing_join_min = 1.0
+    pacing_join_max = 2.0
+    pacing_anti_move = 3.0
+    pacing_reconnect_base = 3.0
+    soundboard_cache = []
+    soundboard_guild_id = ""
     is_leave_when_alone = False
     _primary_stream_pending_until = 0.0
     _last_anti_move_at = 0.0
@@ -1825,6 +1834,7 @@ NK.scan();
             self.watching_streamer_id = None
             self.watching_streamer_name = ""
             self._stream_ping_task = None
+            self._last_auto_view_at = 0.0
             self._stream_lock = asyncio.Lock()
             self._channel_streamers = {}
             self._streamer_channel = {}
@@ -2885,6 +2895,8 @@ NK.scan();
                                             if self.desired_streaming and not self.is_streaming:
                                                 self._schedule_stream_start()
                                         self._set_status("Connected")
+                            if self.is_in_vc:
+                                self._maybe_auto_view_stream()
                         elif t == "GUILD_CREATE":
                             self._ingest_guild_payload(d)
                         elif t == "GUILD_DELETE" and isinstance(d, dict) and d.get("id"):
@@ -2976,6 +2988,8 @@ NK.scan();
                                         if self.is_in_vc and vs_cid_str == cur_cid_str:
                                             cur_ch_changed = True
                                     self._streamer_channel[vs_uid] = vs_cid_str
+                                    if self.is_in_vc and vs_cid_str == cur_cid_str:
+                                        self._maybe_auto_view_stream(preferred_streamer_id=vs_uid)
                                 if (
                                     self.watching_streamer_id
                                     and vs_uid == self.watching_streamer_id
@@ -3017,7 +3031,7 @@ NK.scan();
                                     self._clear_watched_stream()
                                     if self.desired_channel_id and self._can_auto_reconnect():
                                         self._unexpected_voice_losses += 1
-                                        delay = min(3 * (2 ** min(self._unexpected_voice_losses - 1, 4)), 120)
+                                        delay = min(pacing_reconnect_base * (2 ** min(self._unexpected_voice_losses - 1, 4)), 120)
                                         self._set_status(
                                             "Voice disconnected",
                                             f"Removed from voice. Retrying in {delay}s unless you press Leave.",
@@ -3045,7 +3059,7 @@ NK.scan();
                                     ):
                                         if self._effective_lock_channel():
                                             now_m = time.monotonic()
-                                            wait_s = max(0.6, 3.0 - (now_m - self._last_anti_move_at))
+                                            wait_s = max(0.6, pacing_anti_move - (now_m - self._last_anti_move_at))
                                             self._last_anti_move_at = now_m
                                             self._schedule_voice_restore(wait_s, force=True)
                                         else:
@@ -3067,6 +3081,8 @@ NK.scan();
                                     self._set_status("Connected")
                                     if self.desired_streaming and not self.is_streaming and (not was_in_vc or previous_channel_id != str(channel_id)):
                                         self._schedule_stream_start()
+                                    if not was_in_vc or str(previous_channel_id or "") != str(channel_id):
+                                        self._maybe_auto_view_stream()
                         elif op == 7:
                             # Use close code 4000 (not 1000) so Discord keeps the session resumable.
                             close_handled = True
@@ -3181,7 +3197,7 @@ NK.scan();
                 self._refresh_row()
                 if is_current_generation and self._can_auto_reconnect() and should_reconnect:
                     self._reconnect_attempts += 1
-                    delay = self._retry_delay or min(3 * (2 ** min(self._reconnect_attempts - 1, 5)), 180)
+                    delay = self._retry_delay or min(pacing_reconnect_base * (2 ** min(self._reconnect_attempts - 1, 5)), 180)
                     delay += random.uniform(0.0, min(4.0, delay * 0.15))
                     self._retry_delay = None
                     self._schedule_reconnect(delay)
@@ -3485,6 +3501,63 @@ NK.scan();
                     "Discord applied the control, but Nighty could not save it for the next restart. Check the scripts JSON folder permissions.",
                 )
             return True
+
+        def _maybe_auto_view_stream(self, preferred_streamer_id=None):
+            if (
+                not is_auto_view_stream
+                or self._closing
+                or not self.is_in_vc
+                or not self.current_channel_id
+                or not self.ws
+                or self.ws.closed
+            ):
+                return
+            cid_s = str(self.current_channel_id)
+            self_uid = str(self.user_id or "")
+            want_uid = str(auto_view_target_id or "").strip()
+            candidates = []
+            if preferred_streamer_id:
+                p_s = str(preferred_streamer_id).strip()
+                if is_valid_snowflake(p_s) and p_s != self_uid:
+                    candidates.append(p_s)
+            for s_uid in self._channel_streamers.get(cid_s, ()):
+                if is_valid_snowflake(s_uid) and s_uid != self_uid and s_uid not in candidates:
+                    candidates.append(s_uid)
+            if cid_s.isascii() and cid_s.isdigit():
+                ch_obj = bot.get_channel(int(cid_s))
+                if ch_obj:
+                    entries, _ = get_channel_participant_entries(ch_obj)
+                    for e in entries:
+                        eid = str(e.get("id") or "")
+                        if is_valid_snowflake(eid) and eid != self_uid and "Stream" in (e.get("flags") or []) and eid not in candidates:
+                            candidates.append(eid)
+            chosen = None
+            if want_uid:
+                if want_uid in candidates:
+                    chosen = want_uid
+            else:
+                if self.watching_streamer_id and str(self.watching_streamer_id) in candidates:
+                    return
+                if candidates:
+                    chosen = candidates[0]
+            if not chosen or str(self.watching_streamer_id or "") == chosen:
+                return
+            now_m = time.monotonic()
+            if (now_m - float(getattr(self, "_last_auto_view_at", 0.0))) < 2.5:
+                return
+            self._last_auto_view_at = now_m
+            sname = ""
+            if cid_s.isascii() and cid_s.isdigit():
+                ch_obj = bot.get_channel(int(cid_s))
+                g_obj = getattr(ch_obj, "guild", None) if ch_obj else None
+                m_obj = g_obj.get_member(int(chosen)) if g_obj else None
+                if m_obj:
+                    sname = str(getattr(m_obj, "display_name", getattr(m_obj, "name", "")))
+            if not sname and hasattr(bot, "get_user"):
+                u_obj = bot.get_user(int(chosen))
+                if u_obj:
+                    sname = str(getattr(u_obj, "display_name", getattr(u_obj, "name", "")))
+            safe_create_task(self.watch_stream(chosen, sname))
 
         def _clear_watched_stream(self):
             if self._stream_ping_task and not self._stream_ping_task.done():
@@ -3945,6 +4018,100 @@ NK.scan();
                 except Exception:
                     pass
 
+    async def fetch_guild_soundboard_sounds(guild_id):
+        gid = str(guild_id or "").strip()
+        if not is_valid_snowflake(gid):
+            return False, [], "Invalid server ID."
+        now_m = time.monotonic()
+        if now_m < float(runtime_state.get("soundboard_blocked_until", 0.0)):
+            return False, [], "Soundboard is cooling down after a Discord rate limit. Wait a moment."
+        token = get_primary_account_token()
+        if not token:
+            return False, [], "Nighty's active Discord session token is unavailable."
+        url = f"https://discord.com/api/v9/guilds/{gid}/soundboard-sounds"
+        prim_launch_id = runtime_state.setdefault("primary_client_launch_id", str(uuid.uuid4()))
+        headers = build_discord_rest_headers(token, platform="web", client_launch_id=prim_launch_id)
+        tls_sess = _new_tls_rest_session()
+        try:
+            status_code, payload, retry_after = await _tls_rest_call("get", url, headers=headers, timeout_s=15, tls_session=tls_sess)
+            if status_code != 200 or not isinstance(payload, dict):
+                if status_code == 403:
+                    return False, [], "Discord denied access to this server's soundboard."
+                if status_code == 429:
+                    runtime_state["soundboard_blocked_until"] = time.monotonic() + min(max(float(retry_after or 5.0), 2.0), 60.0)
+                    return False, [], "Discord rate-limited the soundboard request. Try again in a moment."
+                return False, [], f"Could not load soundboard sounds (HTTP {status_code})."
+            items = []
+            for raw in payload.get("items") or []:
+                if not isinstance(raw, dict) or not raw.get("available", True):
+                    continue
+                sid = str(raw.get("sound_id") or "").strip()
+                if not is_valid_snowflake(sid):
+                    continue
+                items.append({
+                    "id": sid,
+                    "name": str(raw.get("name") or sid)[:64],
+                    "emoji": str(raw.get("emoji_name") or "").strip()[:8],
+                    "guild_id": str(raw.get("guild_id") or gid),
+                })
+            items.sort(key=lambda x: x["name"].casefold())
+            return True, items, ""
+        except Exception as e:
+            print(f"[VC Manager] Soundboard fetch failed: {sanitize_log_text(e)}", type_="ERROR")
+            return False, [], "Could not load soundboard sounds."
+        finally:
+            if tls_sess is not None:
+                try:
+                    await tls_sess.close()
+                except Exception:
+                    pass
+
+    async def play_soundboard_sound(channel, sound_id, source_guild_id=None):
+        if not channel:
+            return False, "Join a voice channel first."
+        cid_s = str(getattr(channel, "id", "") or "").strip()
+        if not is_valid_snowflake(cid_s):
+            return False, "Invalid voice channel ID."
+        sid = str(sound_id or "").strip()
+        if not is_valid_snowflake(sid):
+            return False, "Invalid soundboard sound ID."
+        now_m = time.monotonic()
+        if now_m < float(runtime_state.get("soundboard_blocked_until", 0.0)):
+            return False, "Soundboard is cooling down after a Discord rate limit. Wait a moment."
+        if (now_m - float(runtime_state.get("soundboard_last_play_at", 0.0))) < 1.5:
+            return False, "Wait a moment before triggering another soundboard clip."
+        runtime_state["soundboard_last_play_at"] = now_m
+        token = get_primary_account_token()
+        if not token:
+            return False, "Nighty's active Discord session token is unavailable."
+        url = f"https://discord.com/api/v9/channels/{cid_s}/send-soundboard-sound"
+        prim_launch_id = runtime_state.setdefault("primary_client_launch_id", str(uuid.uuid4()))
+        headers = build_discord_rest_headers(token, platform="web", json_body=True, client_launch_id=prim_launch_id)
+        body = {"sound_id": sid}
+        sgid = str(source_guild_id or getattr(getattr(channel, "guild", None), "id", "") or "").strip()
+        if is_valid_snowflake(sgid):
+            body["source_guild_id"] = sgid
+        tls_sess = _new_tls_rest_session()
+        try:
+            status_code, _, retry_after = await _tls_rest_call("post", url, headers=headers, timeout_s=15, json_data=body, tls_session=tls_sess)
+            if status_code in (200, 204):
+                return True, ""
+            if status_code == 403:
+                return False, "Your account lacks Use Soundboard permission in this channel."
+            if status_code == 429:
+                runtime_state["soundboard_blocked_until"] = time.monotonic() + min(max(float(retry_after or 5.0), 2.0), 60.0)
+                return False, "Discord rate-limited soundboard playback. Wait a moment."
+            return False, f"Discord rejected the soundboard trigger (HTTP {status_code})."
+        except Exception as e:
+            print(f"[VC Manager] Soundboard trigger failed: {sanitize_log_text(e)}", type_="ERROR")
+            return False, "Soundboard trigger request failed."
+        finally:
+            if tls_sess is not None:
+                try:
+                    await tls_sess.close()
+                except Exception:
+                    pass
+
     def format_duration(seconds):
         seconds = int(seconds)
         hours, remainder = divmod(seconds, 3600)
@@ -4247,6 +4414,9 @@ NK.scan();
         guild_totals = {}
         channel_totals = {}
         hour_buckets = [0.0] * 24
+        today = datetime.now().date()
+        day_keys = [(today - timedelta(days=offset)) for offset in range(6, -1, -1)]
+        day_buckets = {d.isoformat(): 0.0 for d in day_keys}
         durations = []
 
         for session in sessions:
@@ -4267,6 +4437,9 @@ NK.scan();
                 try:
                     dt = datetime.fromisoformat(str(start_raw).replace("Z", "+00:00"))
                     hour_buckets[dt.hour] += dur
+                    d_iso = dt.date().isoformat()
+                    if d_iso in day_buckets:
+                        day_buckets[d_iso] += dur
                 except (TypeError, ValueError):
                     pass
 
@@ -4306,6 +4479,10 @@ NK.scan();
             {"label": name, "seconds": sec}
             for name, sec in sorted(friend_totals.items(), key=lambda kv: kv[1], reverse=True)[:6]
         ]
+        days_series = [
+            {"label": d.strftime("%a"), "date": d.isoformat(), "seconds": day_buckets[d.isoformat()]}
+            for d in day_keys
+        ]
         return {
             "total_seconds": total_seconds,
             "session_count": len(durations),
@@ -4313,6 +4490,7 @@ NK.scan();
             "average_seconds": average_seconds,
             "peak_hour_label": peak_label,
             "hours": hour_buckets,
+            "days": days_series,
             "top_servers": top_servers,
             "top_channels": top_channels,
             "top_friends": top_friends,
@@ -4715,7 +4893,7 @@ NK.scan();
                     now_mono = time.monotonic()
                     existing_snap = runtime_state.get("primary_snap_back")
                     if not existing_snap or existing_snap.done():
-                        wait_s = max(0.6, 3.0 - (now_mono - _last_anti_move_at))
+                        wait_s = max(0.6, pacing_anti_move - (now_mono - _last_anti_move_at))
                         _last_anti_move_at = now_mono
                         saved_guild = target_guild_id
                         saved_channel = target_channel_id
@@ -4753,7 +4931,7 @@ NK.scan();
                         target_copy = dict(reconnect_target)
 
                         async def reconnect_later():
-                            delay = 3.0
+                            delay = max(1.0, float(pacing_reconnect_base))
                             while (
                                 not runtime_state.get("closed")
                                 and is_auto_reconnect
@@ -5970,7 +6148,7 @@ NK.scan();
                         g_id, c_id, _ = resolve_token_join_destination(tid)
                         if g_id and c_id:
                             jobs.append(_staggered_slash_join(cum_delay, client, g_id, c_id))
-                            cum_delay += random.uniform(1.0, 2.0)
+                            cum_delay += random.uniform(pacing_join_min, max(pacing_join_min, pacing_join_max))
                     results = await asyncio.gather(*jobs, return_exceptions=True) if jobs else []
                     joined_count = sum(r is True for r in results)
                     update_token_table_rows()
@@ -6464,6 +6642,45 @@ NK.scan();
                 f"**Top Shared-VC Friends**\n{friends}",
             )
 
+        @vc_group.command(
+            name="sound",
+            description="Play a server soundboard sound in your current voice channel",
+            describe={"sound": "Sound name or sound ID from the current server's soundboard"},
+        )
+        async def slash_vc_sound(ctx, sound: str):
+            nonlocal soundboard_cache, soundboard_guild_id
+            if not await slash_owner_only(ctx):
+                return
+            cur = get_current_voice_channel()
+            if not cur or not getattr(cur, "guild", None):
+                return await ctx.send_v2("Soundboard", "Join a voice channel through VC Manager first.")
+            gid = str(cur.guild.id)
+            if soundboard_guild_id != gid or not soundboard_cache:
+                ok_f, items, err_f = await fetch_guild_soundboard_sounds(gid)
+                if ok_f:
+                    soundboard_cache = items
+                    soundboard_guild_id = gid
+                elif not is_valid_snowflake(sound):
+                    return await ctx.send_v2("Soundboard", err_f or "Could not load soundboard sounds.")
+            raw = str(sound or "").strip()
+            match_item = None
+            if is_valid_snowflake(raw):
+                match_item = next((i for i in soundboard_cache if i["id"] == raw), {"id": raw, "name": raw, "guild_id": gid})
+            else:
+                q_low = raw.casefold()
+                match_item = next((i for i in soundboard_cache if i["name"].casefold() == q_low), None)
+                if not match_item:
+                    match_item = next((i for i in soundboard_cache if q_low in i["name"].casefold()), None)
+            safe_raw = re.sub(r"[\r\n`*_~|<>]+", " ", raw).replace("@", "@\u200b").strip()[:64]
+            if not match_item:
+                return await ctx.send_v2("Soundboard", f"No sound matching `{safe_raw}` found in this server.")
+            ok_p, err_p = await play_soundboard_sound(cur, match_item["id"], match_item.get("guild_id"))
+            if ok_p:
+                safe_snd = re.sub(r"[\r\n`*_~|<>]+", " ", str(match_item["name"])).replace("@", "@\u200b").strip()[:64]
+                await ctx.send_v2("Soundboard", f"Played **{safe_snd}** in {format_channel_name(cur.name)}.")
+            else:
+                await ctx.send_v2("Soundboard", err_p or "Failed to play sound.")
+
         @vc_group.command(name="help", description="Show all VC Manager slash commands")
         async def slash_vc_help(ctx):
             if not await slash_owner_only(ctx):
@@ -6488,6 +6705,7 @@ NK.scan();
                 "`/vc status`: Show connection details\n"
                 "`/vc stats`: Show tracked voice usage statistics\n"
                 "`/vc analytics`: Top servers, channels, peak hours, and VC friends\n"
+                "`/vc sound <name|id>`: Play a server soundboard sound in your current VC\n"
                 "`/vc settings`: View or update response settings"
             )
             await ctx.send_v2(
@@ -6995,7 +7213,7 @@ const createDropdown = (mountEl, opts) => {
     CONN_HTML = r"""
 <div class="stack conn-wrap">
   <div class="between">
-    <h3 class="card-h">VC Manager <span class="count-pill" id="c-ver">v5.2.1</span></h3>
+    <h3 class="card-h">VC Manager <span class="count-pill" id="c-ver">v5.3.0</span></h3>
     <button type="button" class="btn sm" id="c-ref">Refresh</button>
   </div>
   <div class="field">
@@ -7033,7 +7251,7 @@ const chDD = createDropdown(nk.$('#c-ch-dd'), {
 const apply = st => {
   if (!st) return;
   S = st;
-  nk.$('#c-ver').textContent = 'v' + (S.version || '5.2.1');
+  nk.$('#c-ver').textContent = 'v' + (S.version || '5.3.0');
   nk.$('#c-join').disabled = !!S.connected;
   nk.$('#c-leave').disabled = !S.connected;
 
@@ -7438,6 +7656,8 @@ if (window.NK && NK.ensureState) NK.ensureState(nk.key, apply); else nk.call('ge
     <button type="button" class="tab-btn" data-tab="follow">Follow &amp; Timer</button>
     <button type="button" class="tab-btn" data-tab="presets">Presets</button>
     <button type="button" class="tab-btn" data-tab="watch">Watch &amp; Snipe</button>
+    <button type="button" class="tab-btn" data-tab="pacing">Pacing &amp; View</button>
+    <button type="button" class="tab-btn" data-tab="sound">Soundboard</button>
   </div>
 
   <div class="stack auto-pane" data-pane="prot">
@@ -7497,16 +7717,58 @@ if (window.NK && NK.ensureState) NK.ensureState(nk.key, apply); else nk.call('ge
     </div>
     <div class="dim" id="aw-last">No sightings yet.</div>
   </div>
+
+  <div class="stack auto-pane" data-pane="pacing" hidden>
+    <div class="sw-row" data-auto="auto_view_stream"><span class="sw-track" id="asw-auto_view_stream"></span><span class="sw-lbl">Auto-View Stream (Alts)</span></div>
+    <div class="row stack-sm">
+      <input type="text" class="inp" id="av-id" placeholder="Target User ID (blank = any streamer)" style="min-height:33px;flex:1 1 auto;" />
+      <button type="button" class="btn sm primary" id="av-save">Save Target</button>
+    </div>
+    <div class="field" style="padding-top:6px;border-top:1px solid var(--line);">
+      <span class="lbl">Join Stagger (s) · Anti-Move (s) · Reconnect Base (s)</span>
+      <div class="row">
+        <input type="number" step="0.1" min="0.2" max="15" class="inp" id="pc-jmin" title="Join stagger min (s)" style="min-height:31px;width:62px;padding:0 6px;font-size:12px;" />
+        <input type="number" step="0.1" min="0.5" max="30" class="inp" id="pc-jmax" title="Join stagger max (s)" style="min-height:31px;width:62px;padding:0 6px;font-size:12px;" />
+        <input type="number" step="0.1" min="0.6" max="30" class="inp" id="pc-am" title="Anti-move delay (s)" style="min-height:31px;width:62px;padding:0 6px;font-size:12px;" />
+        <input type="number" step="0.5" min="1" max="60" class="inp" id="pc-rb" title="Reconnect base delay (s)" style="min-height:31px;width:62px;padding:0 6px;font-size:12px;" />
+        <button type="button" class="btn sm primary" id="pc-save">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="stack auto-pane" data-pane="sound" hidden>
+    <div class="row nowrap">
+      <div id="sb-dd" style="flex:1 1 auto;min-width:0;"></div>
+      <button type="button" class="btn sm" id="sb-ref">Refresh</button>
+      <button type="button" class="btn sm primary" id="sb-play">Play</button>
+    </div>
+    <div class="dim" id="sb-hint">Join a server voice channel and click Refresh to load its soundboard.</div>
+  </div>
 </div>
 """
-    AUTO_JS = r"""
+    AUTO_JS = SHARED_JS_HELPERS + r"""
+const sbDD = createDropdown(nk.$('#sb-dd'), { placeholder: 'Select soundboard sound...', searchable: true, searchPlaceholder: 'Filter sounds...' });
 const setSw = (id, on) => { const e = nk.$('#' + id); if (e) e.classList.toggle('on', !!on); };
 const apply = S => {
   if (!S) return;
   const a = S.automation || {}, sl = S.slash || {};
-  ['auto_reconnect', 'alt_auto_reconnect', 'lock_channel', 'leave_when_alone', 'activity_alerts', 'auto_follow'].forEach(k => setSw('asw-' + k, a[k]));
+  ['auto_reconnect', 'alt_auto_reconnect', 'lock_channel', 'leave_when_alone', 'activity_alerts', 'auto_follow', 'auto_view_stream'].forEach(k => setSw('asw-' + k, a[k]));
   ['ephemeral', 'use_theme', 'detailed_status'].forEach(k => setSw('asw-' + k, sl[k]));
   if (nk.root.activeElement !== nk.$('#af-id')) nk.$('#af-id').value = a.follow_target_id || '';
+  if (nk.root.activeElement !== nk.$('#av-id')) nk.$('#av-id').value = a.auto_view_target_id || '';
+  const pc = a.pacing || {};
+  if (nk.root.activeElement !== nk.$('#pc-jmin')) nk.$('#pc-jmin').value = String(pc.join_min ?? 1.0);
+  if (nk.root.activeElement !== nk.$('#pc-jmax')) nk.$('#pc-jmax').value = String(pc.join_max ?? 2.0);
+  if (nk.root.activeElement !== nk.$('#pc-am')) nk.$('#pc-am').value = String(pc.anti_move ?? 3.0);
+  if (nk.root.activeElement !== nk.$('#pc-rb')) nk.$('#pc-rb').value = String(pc.reconnect_base ?? 3.0);
+  const sbs = Array.isArray(S.soundboard) ? S.soundboard : [];
+  const curSb = sbDD.getValue();
+  const nextSb = sbs.some(s => String(s.id) === String(curSb)) ? curSb : (sbs[0] ? sbs[0].id : '');
+  sbDD.setItems(sbs.map(s => ({ id: s.id, title: (s.emoji ? s.emoji + ' ' : '') + s.name })), nextSb);
+  nk.$('#sb-play').disabled = !S.connected || !sbs.length;
+  nk.$('#sb-hint').textContent = !S.connected
+    ? 'Join a voice channel to trigger soundboard sounds.'
+    : (sbs.length ? `${sbs.length} sound(s) loaded for ${S.guild_name || 'this server'}.` : 'Click Refresh to load soundboard sounds for this server.');
   if (nk.root.activeElement !== nk.$('#at-rng')) {
     nk.$('#at-rng').value = String(a.timer_minutes || 0);
     nk.$('#at-tlbl').textContent = a.timer_minutes > 0 ? `${a.timer_minutes} min` : 'Off';
@@ -7559,6 +7821,15 @@ nk.$$('[data-auto]').forEach(r => {
   };
 });
 nk.$('#af-save').onclick = () => nk.call('set_follow_target', nk.$('#af-id').value);
+nk.$('#av-save').onclick = () => nk.call('set_auto_view_target', nk.$('#av-id').value);
+nk.$('#pc-save').onclick = () => nk.call('save_pacing', {
+  join_min: Number(nk.$('#pc-jmin').value),
+  join_max: Number(nk.$('#pc-jmax').value),
+  anti_move: Number(nk.$('#pc-am').value),
+  reconnect_base: Number(nk.$('#pc-rb').value),
+});
+nk.$('#sb-ref').onclick = () => nk.call('soundboard_refresh');
+nk.$('#sb-play').onclick = () => { const id = sbDD.getValue(); if (id) nk.call('soundboard_play', id); };
 nk.$('#at-rng').oninput = e => { const v = Number(e.target.value) || 0; nk.$('#at-tlbl').textContent = v > 0 ? `${v} min` : 'Off'; };
 nk.$('#at-tsave').onclick = () => nk.call('save_timer', Number(nk.$('#at-rng').value) || 0);
 nk.$('#ap-save').onclick = () => nk.call('preset_save', nk.$('#ap-name').value).then(ok => { if (ok) nk.$('#ap-name').value = ''; });
@@ -8268,8 +8539,17 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
                 "activity_alerts": bool(is_activity_alerts),
                 "auto_follow": bool(is_auto_follow),
                 "follow_target_id": str(follow_target_id or ""),
+                "auto_view_stream": bool(is_auto_view_stream),
+                "auto_view_target_id": str(auto_view_target_id or ""),
+                "pacing": {
+                    "join_min": float(pacing_join_min),
+                    "join_max": float(pacing_join_max),
+                    "anti_move": float(pacing_anti_move),
+                    "reconnect_base": float(pacing_reconnect_base),
+                },
                 "timer_minutes": int(pending_timer_minutes or 0),
             },
+            "soundboard": list(soundboard_cache) if (connected and soundboard_guild_id == str(getattr(getattr(cur, "guild", None), "id", ""))) else [],
             "slash": get_slash_response_settings(),
             "servers": servers,
             "selected_server_id": str(selected_server_id or ""),
@@ -8548,14 +8828,71 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
         """
         nk_popup("vc_logs_pop", html, css=POPUP_BASE_CSS, js=js, on={"clear": do_clear})
 
+    def nk_export_history(fmt):
+        fmt_clean = str(fmt or "json").strip().lower()
+        if fmt_clean not in ("json", "csv"):
+            return {"ok": False, "message": "Unsupported export format."}
+        try:
+            export_dir = VC_DATA_PATH.parent
+            export_dir.mkdir(parents=True, exist_ok=True)
+            ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+            sessions = get_primary_session_history(include_live=True)
+            analytics = compute_voice_analytics()
+            if fmt_clean == "json":
+                out_path = export_dir / f"vc_manager_export_{ts}.json"
+                payload = {
+                    "exported_at": datetime.now().isoformat(),
+                    "version": SCRIPT_VERSION,
+                    "analytics": analytics,
+                    "sessions": sessions,
+                }
+                with open_json_for_write(out_path) as f:
+                    json.dump(payload, f, indent=2)
+            else:
+                def _csv_safe(val):
+                    s = str(val or "")
+                    if s.startswith(("\t", "\r")) or s.lstrip().startswith(("=", "+", "-", "@")):
+                        return "'" + s
+                    return s
+                out_path = export_dir / f"vc_manager_export_{ts}.csv"
+                with open_json_for_write(out_path) as f:
+                    writer = csv.writer(f, lineterminator="\n")
+                    writer.writerow(["start_time", "end_time", "duration_seconds", "guild_name", "channel_name", "reason"])
+                    for s in sessions:
+                        if not isinstance(s, dict):
+                            continue
+                        try:
+                            dur_f = float(s.get("duration_seconds", 0) or 0)
+                            if not math.isfinite(dur_f) or dur_f < 0:
+                                dur_f = 0.0
+                        except (TypeError, ValueError):
+                            dur_f = 0.0
+                        writer.writerow([
+                            _csv_safe(s.get("start_time") or ""),
+                            _csv_safe(s.get("end_time") or ""),
+                            round(dur_f, 2),
+                            _csv_safe(s.get("guild_name") or ""),
+                            _csv_safe(s.get("channel_name") or ""),
+                            _csv_safe(s.get("reason") or ""),
+                        ])
+            tab.toast("Export Saved", f"Saved {out_path.name} in scripts/json/.", "SUCCESS")
+            return {"ok": True, "message": f"Saved {out_path.name} in scripts/json/."}
+        except Exception as err:
+            print(f"[VC Manager] History export failed: {sanitize_log_text(err)}", type_="ERROR")
+            return {"ok": False, "message": "Could not write export file. Check folder permissions."}
+
     def open_analytics_popup():
         stats = compute_voice_analytics()
         stats_json = nk_safe_json(stats)
         css = POPUP_BASE_CSS + r"""
         .an-kpis { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 8px; }
         .an-hours { display: grid; grid-template-columns: repeat(24, minmax(0,1fr)); gap: 3px; align-items: end; height: 68px; padding-top: 8px; }
-        .an-bar { background: #006FEE; border-radius: 3px 3px 0 0; min-height: 3px; opacity: 0.85; }
+        .an-days { display: grid; grid-template-columns: repeat(7, minmax(0,1fr)); gap: 6px; align-items: end; height: 68px; padding-top: 8px; }
+        .an-day-col { display: flex; flex-direction: column; align-items: center; gap: 4px; height: 100%; justify-content: flex-end; }
+        .an-bar { background: #006FEE; border-radius: 3px 3px 0 0; min-height: 3px; opacity: 0.85; width: 100%; }
+        .an-bar.day { background: #10b981; }
         .an-bar:hover { opacity: 1; }
+        .an-day-lbl { font-size: 10px; color: #64748b; font-family: monospace; }
         .an-row { display: flex; flex-direction: column; gap: 4px; margin-top: 7px; }
         .an-top { display: flex; justify-content: space-between; font-size: 12px; gap: 8px; }
         .an-track { height: 5px; border-radius: 99px; background: rgba(255,255,255,0.08); overflow: hidden; }
@@ -8566,15 +8903,26 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
         <div class="p-card">
           <div class="p-head">
             <div><h3 class="p-title">Voice Analytics</h3><div class="p-sub" id="an-sub"></div></div>
-            <button type="button" class="p-btn" id="p-close">Close</button>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="p-btn" id="an-exp-csv">Export CSV</button>
+              <button type="button" class="p-btn" id="an-exp-json">Export JSON</button>
+              <button type="button" class="p-btn" id="p-close">Close</button>
+            </div>
           </div>
           <div class="p-body">
+            <div id="an-exp-msg" style="font-size:12px;color:#4ade80;" hidden></div>
             <div class="an-kpis" id="an-kpis"></div>
-            <div class="p-box">
-              <div class="p-lbl">24-Hour Activity Distribution</div>
-              <div class="an-hours" id="an-hours"></div>
-              <div style="display:flex;justify-content:space-between;font-size:10px;color:#64748b;font-family:monospace;margin-top:4px;">
-                <span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>23:00</span>
+            <div class="p-grid">
+              <div class="p-box">
+                <div class="p-lbl">7-Day Activity</div>
+                <div class="an-days" id="an-days"></div>
+              </div>
+              <div class="p-box">
+                <div class="p-lbl">24-Hour Activity Distribution</div>
+                <div class="an-hours" id="an-hours"></div>
+                <div style="display:flex;justify-content:space-between;font-size:10px;color:#64748b;font-family:monospace;margin-top:4px;">
+                  <span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>23:00</span>
+                </div>
               </div>
             </div>
             <div class="p-grid">
@@ -8587,6 +8935,17 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
         """
         js = f"""
         nk.$('#p-close').onclick = () => nk.close();
+        const doExport = async fmt => {{
+          const msg = nk.$('#an-exp-msg');
+          const res = await nk.call('export_history', fmt);
+          if (msg && res) {{
+            msg.hidden = false;
+            msg.style.color = res.ok ? '#4ade80' : '#fca5a5';
+            msg.textContent = res.message || '';
+          }}
+        }};
+        nk.$('#an-exp-csv').onclick = () => doExport('csv');
+        nk.$('#an-exp-json').onclick = () => doExport('json');
         const st = {stats_json};
         const fmt = s => {{
           s = Math.max(0, Math.floor(Number(s) || 0));
@@ -8599,6 +8958,16 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
           const d1 = document.createElement('div'); d1.className = 'p-lbl'; d1.textContent = l;
           const d2 = document.createElement('div'); d2.className = 'p-val'; d2.textContent = v;
           b.append(d1, d2); nk.$('#an-kpis').appendChild(b);
+        }});
+        const days = Array.isArray(st.days) ? st.days : [];
+        const maxD = Math.max(1, ...days.map(d => Number(d.seconds) || 0));
+        days.forEach(d => {{
+          const col = document.createElement('div'); col.className = 'an-day-col';
+          const bar = document.createElement('div'); bar.className = 'an-bar day';
+          bar.style.height = Math.max(6, Math.round(((Number(d.seconds) || 0) / maxD) * 76)) + '%';
+          bar.title = `${{d.date}} · ${{fmt(d.seconds)}}`;
+          const lbl = document.createElement('span'); lbl.className = 'an-day-lbl'; lbl.textContent = d.label || '';
+          col.append(bar, lbl); nk.$('#an-days').appendChild(col);
         }});
         const hrs = Array.isArray(st.hours) ? st.hours : new Array(24).fill(0);
         const maxH = Math.max(1, ...hrs);
@@ -8630,7 +8999,7 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
         drawList('#an-chs', st.top_channels, '#10b981');
         drawList('#an-fr', st.top_friends, '#a855f7');
         """
-        nk_popup("vc_analytics_pop", html, css=css, js=js)
+        nk_popup("vc_analytics_pop", html, css=css, js=js, on={"export_history": nk_export_history})
 
     def profile_asset_url(asset, size=None):
         if not asset:
@@ -9206,7 +9575,7 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
             tab.toast("Control failed", "Discord rejected the voice control update.", "ERROR")
 
     async def nk_set_auto(key):
-        nonlocal is_auto_reconnect, is_alt_auto_reconnect, is_lock_channel, is_leave_when_alone, is_activity_alerts, is_auto_follow
+        nonlocal is_auto_reconnect, is_alt_auto_reconnect, is_lock_channel, is_leave_when_alone, is_activity_alerts, is_auto_follow, is_auto_view_stream
         key = str(key or "")
         if key in ("ephemeral", "use_theme", "detailed_status"):
             s = get_slash_response_settings()
@@ -9256,7 +9625,85 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
                 return
             is_auto_follow = not is_auto_follow
             update_data(lambda d: d["settings"].__setitem__("auto_follow", is_auto_follow))
+        elif key == "auto_view_stream":
+            is_auto_view_stream = not is_auto_view_stream
+            update_data(lambda d: d["settings"].__setitem__("auto_view_stream", is_auto_view_stream))
+            if is_auto_view_stream:
+                for cl in list(token_clients.values()):
+                    if cl.is_in_vc:
+                        cl._maybe_auto_view_stream()
         push_dashboard_state()
+
+    async def nk_set_auto_view_target(raw_id):
+        nonlocal auto_view_target_id
+        cleaned = re.sub(r"[^0-9]+", "", str(raw_id or ""))
+        if cleaned and not is_valid_snowflake(cleaned):
+            tab.toast("Invalid User ID", "Enter a valid Discord User ID or leave blank for any streamer.", "ERROR")
+            return
+        auto_view_target_id = cleaned
+        update_data(lambda d: d["settings"].__setitem__("auto_view_target_id", auto_view_target_id))
+        if is_auto_view_stream:
+            for cl in list(token_clients.values()):
+                if cl.is_in_vc:
+                    cl._maybe_auto_view_stream()
+        push_dashboard_state()
+        tab.toast("Auto-View Target", f"Target set to {cleaned}" if cleaned else "Set to any active streamer.", "SUCCESS")
+
+    async def nk_save_pacing(payload):
+        nonlocal pacing_join_min, pacing_join_max, pacing_anti_move, pacing_reconnect_base
+        payload = payload if isinstance(payload, dict) else {}
+        def _clamp(val, lo, hi, default):
+            try:
+                f = float(val)
+                if not math.isfinite(f):
+                    return default
+                return round(min(max(f, lo), hi), 2)
+            except (TypeError, ValueError):
+                return default
+        jmin = _clamp(payload.get("join_min"), 0.2, 15.0, pacing_join_min)
+        jmax = _clamp(payload.get("join_max"), 0.5, 30.0, pacing_join_max)
+        if jmax < jmin:
+            jmax = jmin
+        am = _clamp(payload.get("anti_move"), 0.6, 30.0, pacing_anti_move)
+        rb = _clamp(payload.get("reconnect_base"), 1.0, 60.0, pacing_reconnect_base)
+        pacing_join_min, pacing_join_max, pacing_anti_move, pacing_reconnect_base = jmin, jmax, am, rb
+        update_data(lambda d: d["settings"].update({
+            "pacing_join_min": jmin,
+            "pacing_join_max": jmax,
+            "pacing_anti_move": am,
+            "pacing_reconnect_base": rb,
+        }))
+        push_dashboard_state()
+        tab.toast("Pacing Saved", f"Stagger {jmin}s–{jmax}s · Anti-Move {am}s · Reconnect {rb}s.", "SUCCESS")
+
+    async def nk_soundboard_refresh():
+        nonlocal soundboard_cache, soundboard_guild_id
+        cur = get_current_voice_channel()
+        if not cur or not getattr(cur, "guild", None):
+            tab.toast("Not connected", "Join a server voice channel first.", "ERROR")
+            return
+        gid = str(cur.guild.id)
+        ok, items, err = await fetch_guild_soundboard_sounds(gid)
+        if ok:
+            soundboard_cache = items
+            soundboard_guild_id = gid
+            push_dashboard_state(immediate=True, force=True)
+            tab.toast("Soundboard", f"Loaded {len(items)} sound(s).", "SUCCESS")
+        else:
+            tab.toast("Soundboard Error", err or "Could not load soundboard sounds.", "ERROR")
+
+    async def nk_soundboard_play(sound_id):
+        cur = get_current_voice_channel()
+        if not cur:
+            tab.toast("Not connected", "Join a voice channel first.", "ERROR")
+            return
+        sid = str(sound_id or "").strip()
+        item = next((i for i in soundboard_cache if i["id"] == sid), None)
+        ok, err = await play_soundboard_sound(cur, sid, item.get("guild_id") if item else None)
+        if ok:
+            tab.toast("Soundboard", f"Played {item['name'] if item else sid}.", "SUCCESS")
+        else:
+            tab.toast("Soundboard Error", err or "Could not play sound.", "ERROR")
 
     async def nk_set_follow_target(raw_id):
         nonlocal follow_target_id, is_auto_follow
@@ -9677,7 +10124,7 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
                     gid, cid, _ = resolve_token_join_destination(tid)
                     if gid and cid:
                         jobs.append(_staggered_ui_join(cum_delay, cl, gid, cid))
-                        cum_delay += random.uniform(1.0, 2.0)
+                        cum_delay += random.uniform(pacing_join_min, max(pacing_join_min, pacing_join_max))
                 res = await asyncio.gather(*jobs, return_exceptions=True) if jobs else []
                 ok_c = sum(r is True for r in res)
                 push_dashboard_state()
@@ -10036,6 +10483,10 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
         "set_control": nk_set_control,
         "set_auto": nk_set_auto,
         "set_follow_target": nk_set_follow_target,
+        "set_auto_view_target": nk_set_auto_view_target,
+        "save_pacing": nk_save_pacing,
+        "soundboard_refresh": nk_soundboard_refresh,
+        "soundboard_play": nk_soundboard_play,
         "quick_follow": nk_quick_follow,
         "alts_view_stream": nk_alts_view_stream,
         "save_timer": nk_save_timer,
@@ -10072,7 +10523,7 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
     nk_view(vstatus_card, "vc_vstatus", html=VSTATUS_HTML, css=VSTATUS_CSS, js=VSTATUS_JS, on=_pick("get_state", "open_channel_info", "open_logs", "open_analytics"), mode="shadow")
     nk_view(cstatus_card, "vc_cstatus", html=CSTATUS_HTML, css=CSTATUS_CSS, js=CSTATUS_JS, on=_pick("get_state", "set_channel_status", "clear_channel_status"), mode="shadow")
     nk_view(controls_card, "vc_ctrls", html=CTRLS_HTML, css=CTRLS_CSS, js=CTRLS_JS, on=_pick("get_state", "set_control"), mode="shadow")
-    nk_view(auto_card, "vc_auto", html=AUTO_HTML, css=AUTO_CSS, js=AUTO_JS, on=_pick("get_state", "set_auto", "set_follow_target", "save_timer", "preset_save", "preset_load", "preset_delete", "watch_add", "watch_remove", "watch_join", "snipe_toggle"), mode="shadow")
+    nk_view(auto_card, "vc_auto", html=AUTO_HTML, css=AUTO_CSS, js=AUTO_JS, on=_pick("get_state", "set_auto", "set_follow_target", "set_auto_view_target", "save_pacing", "soundboard_refresh", "soundboard_play", "save_timer", "preset_save", "preset_load", "preset_delete", "watch_add", "watch_remove", "watch_join", "snipe_toggle"), mode="shadow")
     nk_view(tok_add_card, "vc_tok_add", html=TOK_ADD_HTML, css=TOK_ADD_CSS, js=TOK_ADD_JS, on=_pick("get_state", "add_token", "bulk_import", "bulk_control", "bulk_action", "set_control"), mode="shadow")
     nk_view(tok_dest_card, "vc_tok_dest", html=TOK_DEST_HTML, css=TOK_DEST_CSS, js=TOK_DEST_JS, on=_pick("get_state", "dest_select_account", "dest_select_server", "dest_select_channel", "dest_set_presence", "dest_set_platform", "dest_refresh", "dest_join"), mode="shadow")
     nk_view(tok_tbl_card, "vc_tok_tbl", html=TOK_TBL_HTML, css=TOK_TBL_CSS, js=TOK_TBL_JS, on=_pick("get_state", "token_action", "open_logs"), mode="shadow")
@@ -10096,6 +10547,23 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
     follow_target_id = str(settings.get("follow_target_id", ""))
     if is_auto_follow and not follow_target_id.isdigit():
         is_auto_follow = False
+    is_auto_view_stream = as_bool(settings.get("auto_view_stream", False))
+    auto_view_target_id = str(settings.get("auto_view_target_id", "")).strip()
+    if auto_view_target_id and not is_valid_snowflake(auto_view_target_id):
+        auto_view_target_id = ""
+    def _clamp_pacing(val, lo, hi, default):
+        try:
+            f = float(val)
+            if not math.isfinite(f):
+                return default
+            return round(min(max(f, lo), hi), 2)
+        except (TypeError, ValueError):
+            return default
+
+    pacing_join_min = _clamp_pacing(settings.get("pacing_join_min", 1.0), 0.2, 15.0, 1.0)
+    pacing_join_max = _clamp_pacing(settings.get("pacing_join_max", 2.0), pacing_join_min, 30.0, max(2.0, pacing_join_min))
+    pacing_anti_move = _clamp_pacing(settings.get("pacing_anti_move", 3.0), 0.6, 30.0, 3.0)
+    pacing_reconnect_base = _clamp_pacing(settings.get("pacing_reconnect_base", 3.0), 1.0, 60.0, 3.0)
 
     bulk_voice_state.update({
         "mute": is_muted,
@@ -10182,6 +10650,10 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
             if not m_ver:
                 return {"ok": False, "message": "Could not read version from downloaded script. Update cancelled."}
             dl_ver = m_ver.group(1).strip()
+            if not re.fullmatch(r"\d+(?:\.\d+){0,3}(?:[-+][A-Za-z0-9.-]+)?", dl_ver):
+                return {"ok": False, "message": "Downloaded script version format is invalid. Update cancelled."}
+            if expected_version and dl_ver != str(expected_version).strip():
+                return {"ok": False, "message": f"Expected v{expected_version} but GitHub served v{dl_ver}. Reload and try again."}
             if version_tuple(dl_ver) <= version_tuple(SCRIPT_VERSION):
                 return {"ok": False, "message": f"You already have v{SCRIPT_VERSION} (remote is v{dl_ver})."}
             try:
@@ -10262,7 +10734,25 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
             """
             u_js = """
             nk.$('#u-close').onclick = () => nk.close();
-            nk.$('#u-install').onclick = async function() {
+            nk.on(m => {
+              if (!m || m.type !== 'update_result') return;
+              const btn = nk.$('#u-install');
+              const st = nk.$('#u-status');
+              if (!btn || !st) return;
+              st.hidden = false;
+              if (m.ok) {
+                st.style.color = '#4ade80';
+                st.textContent = m.message || 'Update installed. Reload the script in Nighty.';
+                btn.disabled = true;
+                btn.textContent = 'Updated';
+              } else {
+                st.style.color = '#fca5a5';
+                st.textContent = m.message || 'Update failed. Try Open GitHub instead.';
+                btn.disabled = false;
+                btn.textContent = 'Retry Update';
+              }
+            });
+            nk.$('#u-install').onclick = function() {
               const btn = this;
               const st = nk.$('#u-status');
               if (btn.disabled) return;
@@ -10271,32 +10761,18 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
               st.hidden = false;
               st.style.color = '#94a3b8';
               st.textContent = 'Downloading update from GitHub...';
-              try {
-                const res = await nk.call('run_update');
-                if (res && res.ok) {
-                  st.style.color = '#4ade80';
-                  st.textContent = res.message || 'Update installed. Reload the script in Nighty.';
-                  btn.textContent = 'Updated';
-                } else {
-                  st.style.color = '#fca5a5';
-                  st.textContent = (res && res.message) || 'Update failed. Try Open GitHub instead.';
-                  btn.disabled = false;
-                  btn.textContent = 'Retry Update';
-                }
-              } catch (e) {
-                st.style.color = '#fca5a5';
-                st.textContent = 'Update failed. Try Open GitHub instead.';
-                btn.disabled = false;
-                btn.textContent = 'Retry Update';
-              }
+              nk.call('run_update');
             };
             """
+            async def _run_update_for_popup():
+                res = await _apply_script_update(latest_version)
+                nk_send("vc_update_pop", {"type": "update_result", **res})
             nk_popup(
                 "vc_update_pop",
                 u_html,
                 css=POPUP_BASE_CSS,
                 js=u_js,
-                on={"run_update": lambda: _apply_script_update(latest_version)},
+                on={"run_update": _run_update_for_popup},
             )
         except asyncio.CancelledError:
             raise

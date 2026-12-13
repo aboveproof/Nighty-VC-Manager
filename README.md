@@ -4,7 +4,7 @@
 
 Voice controls, session tracking, automation, slash commands, and multi-account connections for Nighty.
 
-[![Version](https://img.shields.io/badge/version-5.2.1-5865F2?style=flat-square)](./VCManager.py)
+[![Version](https://img.shields.io/badge/version-5.3.0-5865F2?style=flat-square)](./VCManager.py)
 [![NightyScript](https://img.shields.io/badge/NightyScript-5.1-111827?style=flat-square)](https://github.com/aboveproof/nighty-docs)
 [![Python](https://img.shields.io/badge/Python-3.14-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)](https://github.com/aboveproof/Nighty-VC-Manager/blob/main/LICENSE)
@@ -20,12 +20,29 @@ You control your primary Nighty account and optional secondary accounts from one
 > [!WARNING]
 > Nighty is a Discord selfbot. Selfbots and user-account automation can violate Discord's Terms of Service and put accounts at risk. This project is unaffiliated with Discord or Nighty. You assume responsibility for your usage.
 
-## Changelog (v5.2.1)
+## Changelog (v5.3.0)
+
+### New Features
+- **Auto-View Stream (`Automation & Settings -> Pacing & View`)**: Added a toggle and optional Target User ID (leave blank for any active streamer) so connected alt accounts join matching Go Live streams when someone starts streaming or when an alt enters a channel with an active stream.
+- **Configurable Pacing & Reconnect (`Automation & Settings -> Pacing & View`)**: Added saved controls for Join Stagger Min/Max (`0.2s` to `30s`), Anti-Move Snap Delay (`0.6s` to `30s`), and Gateway Reconnect Base Delay (`1s` to `60s`) across primary and alt accounts.
+- **Channel Soundboard Trigger (`Automation & Settings -> Soundboard` & `/vc sound`)**: Loads the active server's soundboard via `/api/v9/guilds/{guild_id}/soundboard-sounds` and plays sounds via `/api/v9/channels/{channel_id}/send-soundboard-sound` using `curl_cffi` TLS spoofing, with `429` cooldown tracking and a `1.5s` playback guard.
+- **7-Day Analytics & History Export (`Voice Status -> Analytics`)**: Added a **7-Day Activity** bar chart alongside the 24-hour chart, plus **Export CSV** and **Export JSON** buttons that save timestamped exports in `scripts/json/` with CSV formula-injection neutralization and `0600` POSIX permissions.
+
+### Fixes & Hardening
+- Fixed **Update Now** popup feedback to push async completion status over `nk_send` instead of reading a dropped `nk.call` return value, and added `expected_version` and semver validation before replacing the file.
+- Prevented Auto-View Stream from thrashing between streamers on voice-state updates (kept current watched stream when target is blank, added `2.5s` per-account cooldown, and triggered Auto-View after `READY_SUPPLEMENTAL`).
+- Cleared stale soundboard dropdown IDs on server switches, wrapped the Pacing row for narrow mobile screens, and added `math.isfinite` clamping on startup pacing loads.
+- Sanitized remote soundboard names and raw input in `/vc sound` markdown replies and wired `pacing_reconnect_base` into the primary reconnect loop.
+
+<details>
+<summary><strong>Previous Release: v5.2.1</strong></summary>
 
 ### 1-Click Script Updater
 - Added an **Update Now** button inside the **Update Available** popup alongside **Open GitHub** and **Dismiss**.
 - Added active script file detection inside Nighty's `scripts` folder (works even when renamed, such as `Untitled_1.py`).
 - Added UTF-8, repository marker, version, and Python `compile()` syntax validation before replacing the file, with an automatic `.py.bak` backup in `scripts/json/` and an atomic `.tmp` swap.
+
+</details>
 
 <details>
 <summary><strong>Previous Release: v5.2.0</strong></summary>
@@ -168,7 +185,8 @@ Substitute `/vcmanager` if Nighty reserves `/vc`.
 | `/vc history` | Optional `page` | Browse saved sessions with page buttons. |
 | `/vc status` | None | Show the managed connection state. |
 | `/vc stats` | None | Show total voice time, session stats, and alt connection counts. |
-| `/vc analytics` | None | Show top servers, channels, peak hour, and shared-VC friends. |
+| `/vc analytics` | None | Show top servers, channels, peak hour, 7-day activity, and shared-VC friends. |
+| `/vc sound` | `sound` | Play a server soundboard sound in your current voice channel. |
 | `/vc settings` | Optional booleans | View or change slash-response settings. |
 | `/vc help` | None | Show the command list. |
 
