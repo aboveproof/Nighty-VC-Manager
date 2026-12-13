@@ -4,7 +4,7 @@
 
 Voice controls, session tracking, automation, slash commands, and multi-account connections for Nighty.
 
-[![Version](https://img.shields.io/badge/version-5.3.0-5865F2?style=flat-square)](./VCManager.py)
+[![Version](https://img.shields.io/badge/version-5.3.1-5865F2?style=flat-square)](./VCManager.py)
 [![NightyScript](https://img.shields.io/badge/NightyScript-5.1-111827?style=flat-square)](https://github.com/aboveproof/nighty-docs)
 [![Python](https://img.shields.io/badge/Python-3.14-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)](https://github.com/aboveproof/Nighty-VC-Manager/blob/main/LICENSE)
@@ -20,7 +20,14 @@ You control your primary Nighty account and optional secondary accounts from one
 > [!WARNING]
 > Nighty is a Discord selfbot. Selfbots and user-account automation can violate Discord's Terms of Service and put accounts at risk. This project is unaffiliated with Discord or Nighty. You assume responsibility for your usage.
 
-## Changelog (v5.3.0)
+## Changelog (v5.3.1)
+
+### Gateway WebSocket TLS Spoofing & Web Default
+- Routed alt Gateway WebSockets (`start_gateway`) through `curl_cffi` `AsyncSession.ws_connect` via `_CurlWSAdapter` so REST and Gateway share the exact same Chrome TLS fingerprint (with automatic fallback to `aiohttp`).
+- Changed the default platform in **Add Account** and **Bulk Import** from **Desktop** to **Web** so browser-copied tokens match the Chrome client type that issued them.
+
+<details>
+<summary><strong>Previous Release: v5.3.0</strong></summary>
 
 ### New Features
 - **Auto-View Stream (`Automation & Settings -> Pacing & View`)**: Added a toggle and optional Target User ID (leave blank for any active streamer) so connected alt accounts join matching Go Live streams when someone starts streaming or when an alt enters a channel with an active stream.
@@ -33,6 +40,8 @@ You control your primary Nighty account and optional secondary accounts from one
 - Prevented Auto-View Stream from thrashing between streamers on voice-state updates (kept current watched stream when target is blank, added `2.5s` per-account cooldown, and triggered Auto-View after `READY_SUPPLEMENTAL`).
 - Cleared stale soundboard dropdown IDs on server switches, wrapped the Pacing row for narrow mobile screens, and added `math.isfinite` clamping on startup pacing loads.
 - Sanitized remote soundboard names and raw input in `/vc sound` markdown replies and wired `pacing_reconnect_base` into the primary reconnect loop.
+
+</details>
 
 <details>
 <summary><strong>Previous Release: v5.2.1</strong></summary>

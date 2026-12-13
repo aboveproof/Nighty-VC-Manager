@@ -3,7 +3,7 @@
 # Voice controls, session data, and multi-token account management for Nighty
 
 @nightyScript(
-    name="VC Manager v5.3.0",
+    name="VC Manager v5.3.1",
     author="@rico, @snowy, @factz",
     description="Manage voice connections, alt accounts, watchlist, channel sniper, analytics, and presets.",
     usage="/vc <join|load|leave|mute|deafen|stream|camera|alts|lock|follow|watch|snipe|timer|preset|list|history|status|stats|analytics|settings|help>"
@@ -81,7 +81,7 @@ def vc_manager_farm_script():
         )
         return
 
-    SCRIPT_VERSION = "5.3.0"
+    SCRIPT_VERSION = "5.3.1"
     PROJECT_URL = "https://github.com/aboveproof/Nighty-VC-Manager"
     VERSION_SOURCE_URL = (
         "https://raw.githubusercontent.com/aboveproof/Nighty-VC-Manager/main/VCManager.py"
@@ -1562,6 +1562,89 @@ NK.scan();
                 ra = _extract_retry_after(payload, getattr(response, "headers", None))
                 return int(response.status), payload, ra
 
+    class _CurlWSMessage:
+        __slots__ = ("type", "data")
+        def __init__(self, msg_type, data=None):
+            self.type = msg_type
+            self.data = data
+
+    class _CurlWSAdapter:
+        """Wraps curl_cffi AsyncWebSocket to match aiohttp's WS interface for _gateway_loop."""
+        def __init__(self, raw_ws):
+            self._ws = raw_ws
+            self.closed = False
+            self.close_code = None
+            self._exc = None
+
+        def exception(self):
+            return self._exc
+
+        async def send_json(self, data):
+            payload = json.dumps(data, separators=(",", ":"))
+            if hasattr(self._ws, "send_str"):
+                await self._ws.send_str(payload)
+            else:
+                await self._ws.send(payload.encode("utf-8"))
+
+        async def close(self, code=1000, message=b""):
+            if self.closed:
+                return
+            self.closed = True
+            if self.close_code is None:
+                self.close_code = code
+            try:
+                msg_b = message if isinstance(message, (bytes, bytearray)) else str(message or "").encode("utf-8")
+                try:
+                    await self._ws.close(code=code, message=bytes(msg_b))
+                except TypeError:
+                    try:
+                        await self._ws.close(code=code)
+                    except TypeError:
+                        await self._ws.close()
+            except Exception:
+                pass
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            while not self.closed:
+                try:
+                    item = await self._ws.recv()
+                except StopAsyncIteration:
+                    self.closed = True
+                    self.close_code = self.close_code or getattr(self._ws, "close_code", None)
+                    raise
+                except Exception as err:
+                    self._exc = err
+                    self.closed = True
+                    self.close_code = self.close_code or getattr(self._ws, "close_code", None)
+                    return _CurlWSMessage(aiohttp.WSMsgType.ERROR, err)
+                if isinstance(item, tuple) and len(item) >= 2:
+                    raw, flags = item[0], int(item[1])
+                else:
+                    raw, flags = item, 1
+                # CurlWsFlag: TEXT=1, BINARY=2, CONT=4, CLOSE=8, PING=16, PONG=32
+                if flags & 8:
+                    self.closed = True
+                    if isinstance(raw, (bytes, bytearray)) and len(raw) >= 2:
+                        self.close_code = int.from_bytes(raw[:2], "big")
+                    else:
+                        self.close_code = getattr(self._ws, "close_code", None)
+                    raise StopAsyncIteration
+                if flags & (16 | 32):
+                    continue
+                if raw is None or (raw == b"" and getattr(self._ws, "closed", False)):
+                    self.closed = True
+                    self.close_code = self.close_code or getattr(self._ws, "close_code", None)
+                    raise StopAsyncIteration
+                if isinstance(raw, (bytes, bytearray)):
+                    text = raw.decode("utf-8", errors="replace")
+                else:
+                    text = str(raw)
+                return _CurlWSMessage(aiohttp.WSMsgType.TEXT, text)
+            raise StopAsyncIteration
+
     async def _tls_rest_get(url, headers, timeout_s=15, tls_session=None, aiohttp_session=None):
         status, payload, _ = await _tls_rest_call(
             "get",
@@ -2668,9 +2751,22 @@ NK.scan();
                 }
                 if self.platform not in ("mobile", "vr"):
                     ws_headers["Origin"] = "https://discord.com"
+                tls_sess = await self._ensure_tls_session()
                 for gateway_base in gateway_bases:
                     gateway_base = self._normalise_gateway_base(gateway_base)
                     gateway_url = f"{gateway_base.rstrip('/')}/?v=9&encoding=json"
+                    if tls_sess is not None and hasattr(tls_sess, "ws_connect"):
+                        try:
+                            raw_ws = await asyncio.wait_for(
+                                tls_sess.ws_connect(gateway_url, headers=ws_headers),
+                                timeout=20,
+                            )
+                            self.ws = _CurlWSAdapter(raw_ws)
+                            break
+                        except Exception as curl_ws_err:
+                            connection_error = curl_ws_err
+                            if "impersonat" in type(curl_ws_err).__name__.lower() or "impersonat" in str(curl_ws_err).lower():
+                                runtime_state["working_tls_target"] = "chrome"
                     try:
                         self.ws = await asyncio.wait_for(
                             self.http_session.ws_connect(
@@ -7213,7 +7309,7 @@ const createDropdown = (mountEl, opts) => {
     CONN_HTML = r"""
 <div class="stack conn-wrap">
   <div class="between">
-    <h3 class="card-h">VC Manager <span class="count-pill" id="c-ver">v5.3.0</span></h3>
+    <h3 class="card-h">VC Manager <span class="count-pill" id="c-ver">v5.3.1</span></h3>
     <button type="button" class="btn sm" id="c-ref">Refresh</button>
   </div>
   <div class="field">
@@ -7251,7 +7347,7 @@ const chDD = createDropdown(nk.$('#c-ch-dd'), {
 const apply = st => {
   if (!st) return;
   S = st;
-  nk.$('#c-ver').textContent = 'v' + (S.version || '5.3.0');
+  nk.$('#c-ver').textContent = 'v' + (S.version || '5.3.1');
   nk.$('#c-join').disabled = !!S.connected;
   nk.$('#c-leave').disabled = !S.connected;
 
@@ -7916,8 +8012,8 @@ if (window.NK && NK.ensureState) NK.ensureState(nk.key, apply); else nk.call('ge
 </div>
 """
     TOK_ADD_JS = SHARED_JS_HELPERS + r"""
-const platDD = createDropdown(nk.$('#ta-plat-dd'), { placeholder: 'Desktop' });
-platDD.setItems([{ id: 'desktop', title: 'Desktop' }, { id: 'web', title: 'Web' }, { id: 'mobile', title: 'Mobile' }, { id: 'vr', title: 'VR' }], 'desktop');
+const platDD = createDropdown(nk.$('#ta-plat-dd'), { placeholder: 'Web' });
+platDD.setItems([{ id: 'web', title: 'Web' }, { id: 'desktop', title: 'Desktop' }, { id: 'mobile', title: 'Mobile' }, { id: 'vr', title: 'VR' }], 'web');
 
 const apply = S => {
   if (!S) return;
@@ -7940,7 +8036,7 @@ const doAdd = () => {
   const b = nk.$('#ta-sub'); if (b.disabled) return;
   b.disabled = true; b.textContent = 'Verifying...';
   nk.$('#ta-msg').textContent = 'Checking token...'; nk.$('#ta-msg').style.color = '';
-  nk.call('add_token', { token: nk.$('#ta-tok').value, name: nk.$('#ta-lbl').value, platform: platDD.getValue() || 'desktop' });
+  nk.call('add_token', { token: nk.$('#ta-tok').value, name: nk.$('#ta-lbl').value, platform: platDD.getValue() || 'web' });
 };
 nk.$('#ta-sub').onclick = doAdd;
 nk.$('#ta-tok').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); doAdd(); } };
@@ -9888,9 +9984,9 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
             payload = payload if isinstance(payload, dict) else {}
             tok = clean_token_input(payload.get("token"))
             label_in = str(payload.get("name") or "").strip()[:64]
-            plat = str(payload.get("platform") or "desktop").strip().lower()
+            plat = str(payload.get("platform") or "web").strip().lower()
             if plat not in ("desktop", "web", "mobile", "vr"):
-                plat = "desktop"
+                plat = "web"
 
             if not tok:
                 reply_form("Paste a Discord user token first.")
@@ -10019,7 +10115,7 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
                 if idx > 0:
                     await asyncio.sleep(1.0)
                 vid = str(uuid.uuid4())
-                ok, uinfo, err_msg = await verify_discord_token(tok, device_vendor_id=vid)
+                ok, uinfo, err_msg = await verify_discord_token(tok, platform="web", device_vendor_id=vid)
                 if not ok or not uinfo:
                     if "rate-limited" in str(err_msg or "").lower():
                         skipped += len(lines) - idx
@@ -10035,7 +10131,7 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
                 nid = str(uuid.uuid4())
                 rec = {
                     "id": nid, "token": tok, "name": name, "user_id": uid,
-                    "platform": "desktop", "presence_status": "online", "device_vendor_id": vid,
+                    "platform": "web", "presence_status": "online", "device_vendor_id": vid,
                     "preferred_guild_id": "", "preferred_channel_id": "", "stay_connected": False,
                 }
                 existing_toks.add(tok)
