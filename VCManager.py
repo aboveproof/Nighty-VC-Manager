@@ -3,7 +3,7 @@
 # Voice controls, session data, and multi-token account management for Nighty
 
 @nightyScript(
-    name="VC Manager v5.1.0",
+    name="VC Manager v5.2.0",
     author="@rico, @snowy, @factz",
     description="Manage voice connections, alt accounts, watchlist, channel sniper, analytics, and presets.",
     usage="/vc <join|load|leave|mute|deafen|stream|camera|alts|lock|follow|watch|snipe|timer|preset|list|history|status|stats|analytics|settings|help>"
@@ -68,7 +68,7 @@ def vc_manager_farm_script():
     import uuid
     from datetime import datetime
     from pathlib import Path
-    from typing import Literal
+    from typing import Literal, Optional
     from urllib.parse import quote, urlparse
 
     try:
@@ -80,7 +80,7 @@ def vc_manager_farm_script():
         )
         return
 
-    SCRIPT_VERSION = "5.1.0"
+    SCRIPT_VERSION = "5.2.0"
     PROJECT_URL = "https://github.com/aboveproof/Nighty-VC-Manager"
     VERSION_SOURCE_URL = (
         "https://raw.githubusercontent.com/aboveproof/Nighty-VC-Manager/main/VCManager.py"
@@ -855,13 +855,15 @@ NK.scan();
             out_blob = DATA_BLOB()
             # CRYPTPROTECT_UI_FORBIDDEN = 0x1
             if not crypt32.CryptProtectData(ctypes.byref(in_blob), "NightyVCManager", None, None, None, 0x1, ctypes.byref(out_blob)):
+                print("[VC Manager] Windows DPAPI encryption failed; token saved unencrypted.", type_="ERROR")
                 return raw
             try:
                 cipher = ctypes.string_at(out_blob.pbData, out_blob.cbData)
                 return "dpapi:" + base64.b64encode(cipher).decode("ascii")
             finally:
                 kernel32.LocalFree(out_blob.pbData)
-        except Exception:
+        except Exception as dpapi_err:
+            print(f"[VC Manager] Windows DPAPI encryption error ({type(dpapi_err).__name__}); token saved unencrypted.", type_="ERROR")
             return raw
 
     def _dpapi_unprotect(stored):
@@ -910,7 +912,14 @@ NK.scan();
                             raise ValueError("Token data must contain a tokens list")
                         for item in data.get("tokens", []):
                             if isinstance(item, dict) and isinstance(item.get("token"), str) and item["token"].startswith("dpapi:"):
-                                item["token"] = _dpapi_unprotect(item["token"])
+                                raw_blob = item["token"]
+                                plain = _dpapi_unprotect(raw_blob)
+                                if plain:
+                                    item["token"] = plain
+                                else:
+                                    item["_dpapi_raw"] = raw_blob
+                                    item["token"] = ""
+                                    print(f"[VC Manager] Could not decrypt DPAPI token for {item.get('name', 'account')}; preserved encrypted blob on disk.", type_="ERROR")
                         _tokens_cache = data
                         return copy.deepcopy(data)
                 data = {"tokens": []}
@@ -934,8 +943,13 @@ NK.scan();
             disk_data = copy.deepcopy(data)
             if os.name == "nt":
                 for item in disk_data.get("tokens", []):
-                    if isinstance(item, dict) and isinstance(item.get("token"), str) and item["token"]:
+                    if not isinstance(item, dict):
+                        continue
+                    preserved = item.pop("_dpapi_raw", None)
+                    if isinstance(item.get("token"), str) and item["token"]:
                         item["token"] = _dpapi_protect(item["token"])
+                    elif isinstance(preserved, str) and preserved.startswith("dpapi:"):
+                        item["token"] = preserved
             ok = write_json_file(TOKENS_DATA_PATH, disk_data, "tokens")
             if ok:
                 _tokens_cache = copy.deepcopy(data)
@@ -1296,6 +1310,7 @@ NK.scan();
                 "watchdog_task",
                 "_restore_task",
                 "_stream_start_task",
+                "_stream_ping_task",
             ):
                 task = getattr(previous_client, task_name, None)
                 if task and hasattr(task, "done") and not task.done():
@@ -1306,6 +1321,12 @@ NK.scan();
             previous_session = getattr(previous_client, "http_session", None)
             if previous_session and not previous_session.closed:
                 await previous_session.close()
+            previous_tls = getattr(previous_client, "tls_session", None)
+            if previous_tls is not None:
+                try:
+                    await previous_tls.close()
+                except Exception:
+                    pass
         except Exception as error:
             print(f"[VC Manager] Could not retire an old account transport: {sanitize_log_text(error)}", type_="ERROR")
 
@@ -1331,84 +1352,322 @@ NK.scan();
                 await asyncio.sleep(delay)
             gateway_last_start = time.monotonic()
 
-    CLIENT_PROFILES = {
-        "desktop": {
-            "user_agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) discord/1.0.9175 Chrome/128.0.6613.186 Electron/32.2.7 Safari/537.36"
-            ),
+    def _resolve_live_discord_identity():
+        cached = runtime_state.get("live_discord_identity")
+        if isinstance(cached, dict):
+            return cached
+        raw_ua = ""
+        chrome_major = "136"
+        chrome_full = "136.0.0.0"
+        build_num = 692354
+        tls_target = "chrome"
+        try:
+            http_obj = getattr(bot, "http", None)
+            if http_obj is not None:
+                cand_ua = str(getattr(http_obj, "user_agent", "") or "").strip()
+                if cand_ua and "Chrome/" in cand_ua:
+                    raw_ua = cand_ua
+                sp = getattr(http_obj, "super_properties", None)
+                if isinstance(sp, dict):
+                    if sp.get("browser_user_agent") and not raw_ua:
+                        raw_ua = str(sp["browser_user_agent"]).strip()
+                    bn = sp.get("client_build_number")
+                    if isinstance(bn, int) and bn > 100000:
+                        build_num = bn
+                for attr in ("impersonate", "_impersonate", "tls_fingerprint", "_tls_target"):
+                    val = getattr(http_obj, attr, None)
+                    if isinstance(val, str) and val.strip():
+                        tls_target = val.strip()
+                        break
+                sess = getattr(http_obj, "_HTTPClient__session", None) or getattr(http_obj, "_session", None)
+                if sess is not None and tls_target == "chrome":
+                    s_imp = getattr(sess, "impersonate", None)
+                    if isinstance(s_imp, str) and s_imp.strip():
+                        tls_target = s_imp.strip()
+        except Exception:
+            pass
+        if raw_ua:
+            m_ver = re.search(r"Chrome/(\d+)(\.[\d.]+)?", raw_ua)
+            if m_ver:
+                chrome_major = m_ver.group(1)
+                chrome_full = f"{chrome_major}{m_ver.group(2) or '.0.0.0'}"
+                if tls_target == "chrome":
+                    tls_target = f"chrome{chrome_major}"
+        # Keep web UA strictly a standard Chrome browser UA (never an Electron UA).
+        if raw_ua and "Electron/" not in raw_ua and "discord/" not in raw_ua.lower():
+            web_ua = raw_ua
+        else:
+            web_ua = (
+                f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                f"(KHTML, like Gecko) Chrome/{chrome_full} Safari/537.36"
+            )
+        # Keep desktop Electron UA matched with its real embedded Chromium version (Electron 35.3.0 -> Chromium 134).
+        desktop_electron = "35.3.0"
+        desktop_chrome_full = "134.0.6998.205"
+        desktop_chrome_major = "134"
+        if raw_ua and "Electron/" in raw_ua:
+            m_el = re.search(r"Electron/([\d.]+)", raw_ua)
+            m_dc = re.search(r"Chrome/(\d+)(\.[\d.]+)?", raw_ua)
+            if m_el and m_dc:
+                desktop_electron = m_el.group(1)
+                desktop_chrome_major = m_dc.group(1)
+                desktop_chrome_full = f"{desktop_chrome_major}{m_dc.group(2) or '.0.0.0'}"
+        try:
+            tz_name = str(getattr(datetime.now().astimezone().tzinfo, "key", "") or "").strip()
+            if not tz_name or "/" not in tz_name:
+                tz_name = "America/New_York"
+        except Exception:
+            tz_name = "America/New_York"
+        identity = {
+            "user_agent": web_ua,
+            "chrome_major": chrome_major,
+            "chrome_full": chrome_full,
+            "desktop_electron": desktop_electron,
+            "desktop_chrome_full": desktop_chrome_full,
+            "desktop_chrome_major": desktop_chrome_major,
+            "client_build_number": build_num,
+            "tls_target": tls_target,
+            "timezone": tz_name,
+        }
+        runtime_state["live_discord_identity"] = identity
+        return identity
+
+    def _get_curl_cffi_async_session_cls():
+        if "curl_cffi_cls" in runtime_state:
+            return runtime_state["curl_cffi_cls"]
+        cls = None
+        try:
+            from curl_cffi.requests import AsyncSession as _CurlAsyncSession
+            cls = _CurlAsyncSession
+        except Exception:
+            cls = None
+        runtime_state["curl_cffi_cls"] = cls
+        return cls
+
+    def _new_tls_rest_session():
+        """Create a curl_cffi AsyncSession with Chrome TLS impersonation, or None if unavailable."""
+        cls = _get_curl_cffi_async_session_cls()
+        if cls is None:
+            return None
+        ident = _resolve_live_discord_identity()
+        preferred = runtime_state.get("working_tls_target") or ident.get("tls_target") or "chrome"
+        candidates = []
+        for cand in (preferred, "chrome", "chrome136", "chrome131", "chrome124"):
+            if cand and cand not in candidates:
+                candidates.append(cand)
+        for cand in candidates:
+            try:
+                sess = cls(impersonate=cand)
+                runtime_state["working_tls_target"] = cand
+                return sess
+            except Exception:
+                continue
+        return None
+
+    def _extract_retry_after(payload, headers_obj):
+        if isinstance(payload, dict) and payload.get("retry_after") is not None:
+            try:
+                return max(0.0, float(payload["retry_after"]))
+            except (TypeError, ValueError):
+                pass
+        if headers_obj is not None:
+            try:
+                ra_hdr = headers_obj.get("Retry-After") or headers_obj.get("retry-after")
+                if ra_hdr is not None:
+                    return max(0.0, float(ra_hdr))
+            except (TypeError, ValueError, AttributeError):
+                pass
+        return None
+
+    async def _tls_rest_call(method, url, headers, timeout_s=15, json_data=None, tls_session=None, aiohttp_session=None):
+        """Perform an HTTP request using curl_cffi TLS spoofing when available, with aiohttp fallback."""
+        method_l = str(method or "get").lower()
+        req_kwargs = {
+            "headers": headers,
+            "timeout": timeout_s,
+            "allow_redirects": False,
+        }
+        if json_data is not None:
+            req_kwargs["json"] = json_data
+
+        if tls_session is not None:
+            try:
+                fn = getattr(tls_session, method_l)
+                resp = await fn(url, **req_kwargs)
+                try:
+                    payload = resp.json() if getattr(resp, "status_code", 0) != 204 else None
+                except Exception:
+                    payload = None
+                ra = _extract_retry_after(payload, getattr(resp, "headers", None))
+                return int(resp.status_code), payload, ra
+            except Exception as tls_err:
+                err_name = type(tls_err).__name__.lower()
+                err_msg = str(tls_err).lower()
+                if "impersonat" not in err_name and "impersonat" not in err_msg:
+                    raise
+                runtime_state["working_tls_target"] = "chrome"
+                cls = _get_curl_cffi_async_session_cls()
+                if cls is not None:
+                    fallback_sess = None
+                    try:
+                        fallback_sess = cls(impersonate="chrome")
+                        fn = getattr(fallback_sess, method_l)
+                        resp = await fn(url, **req_kwargs)
+                        try:
+                            payload = resp.json() if getattr(resp, "status_code", 0) != 204 else None
+                        except Exception:
+                            payload = None
+                        ra = _extract_retry_after(payload, getattr(resp, "headers", None))
+                        return int(resp.status_code), payload, ra
+                    except Exception:
+                        pass
+                    finally:
+                        if fallback_sess is not None:
+                            try:
+                                await fallback_sess.close()
+                            except Exception:
+                                pass
+        # Fallback to aiohttp when curl_cffi is not available.
+        aio_kwargs = {
+            "headers": headers,
+            "timeout": aiohttp.ClientTimeout(total=timeout_s),
+            "allow_redirects": False,
+        }
+        if json_data is not None:
+            aio_kwargs["json"] = json_data
+        if aiohttp_session is not None and not aiohttp_session.closed:
+            async with getattr(aiohttp_session, method_l)(url, **aio_kwargs) as response:
+                try:
+                    payload = await response.json(content_type=None) if response.status != 204 else None
+                except Exception:
+                    payload = None
+                ra = _extract_retry_after(payload, getattr(response, "headers", None))
+                return int(response.status), payload, ra
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout_s)) as temp_sess:
+            aio_kwargs.pop("timeout", None)
+            async with getattr(temp_sess, method_l)(url, **aio_kwargs) as response:
+                try:
+                    payload = await response.json(content_type=None) if response.status != 204 else None
+                except Exception:
+                    payload = None
+                ra = _extract_retry_after(payload, getattr(response, "headers", None))
+                return int(response.status), payload, ra
+
+    async def _tls_rest_get(url, headers, timeout_s=15, tls_session=None, aiohttp_session=None):
+        status, payload, _ = await _tls_rest_call(
+            "get",
+            url,
+            headers=headers,
+            timeout_s=timeout_s,
+            tls_session=tls_session,
+            aiohttp_session=aiohttp_session,
+        )
+        return status, payload
+
+    def get_client_profile(platform="desktop", client_launch_id=None, device_vendor_id=None):
+        key = str(platform or "desktop").strip().lower()
+        ident = _resolve_live_discord_identity()
+        c_full = ident["chrome_full"]
+        c_major = ident["chrome_major"]
+        b_num = ident["client_build_number"]
+        launch_id = str(client_launch_id or uuid.uuid4())
+        if key == "web":
+            return {
+                "user_agent": ident["user_agent"],
+                "chrome_major": c_major,
+                "properties": {
+                    "os": "Windows",
+                    "browser": "Chrome",
+                    "device": "",
+                    "system_locale": "en-US",
+                    "has_client_mods": False,
+                    "browser_user_agent": ident["user_agent"],
+                    "browser_version": c_full,
+                    "os_version": "10",
+                    "referrer": "",
+                    "referring_domain": "",
+                    "referrer_current": "",
+                    "referring_domain_current": "",
+                    "release_channel": "stable",
+                    "client_build_number": b_num,
+                    "client_event_source": None,
+                    "client_launch_id": launch_id,
+                },
+            }
+        if key == "vr":
+            return {
+                "user_agent": "Discord-Android/278014;RNA",
+                "chrome_major": "",
+                "properties": {
+                    "os": "Android",
+                    "browser": "Discord VR",
+                    "device": "Quest",
+                    "system_locale": "en-US",
+                    "has_client_mods": False,
+                    "client_version": "278.14 - rn",
+                    "release_channel": "googleRelease",
+                    "device_vendor_id": str(device_vendor_id or uuid.uuid4()),
+                    "os_version": "14",
+                    "os_sdk_version": "34",
+                    "client_build_number": 278014,
+                    "client_event_source": None,
+                    "client_launch_id": launch_id,
+                },
+            }
+        if key == "mobile":
+            return {
+                "user_agent": "Discord-Android/278014;RNA",
+                "chrome_major": "",
+                "properties": {
+                    "os": "Android",
+                    "browser": "Discord Android",
+                    "device": "Pixel 9 Pro",
+                    "system_locale": "en-US",
+                    "has_client_mods": False,
+                    "client_version": "278.14 - rn",
+                    "release_channel": "googleRelease",
+                    "device_vendor_id": str(device_vendor_id or uuid.uuid4()),
+                    "os_version": "15",
+                    "os_sdk_version": "35",
+                    "client_build_number": 278014,
+                    "client_event_source": None,
+                    "client_launch_id": launch_id,
+                },
+            }
+        d_el = ident.get("desktop_electron", "35.3.0")
+        d_cfull = ident.get("desktop_chrome_full", "134.0.6998.205")
+        d_cmaj = ident.get("desktop_chrome_major", "134")
+        desktop_ua = (
+            f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            f"(KHTML, like Gecko) discord/1.0.9195 Chrome/{d_cfull} Electron/{d_el} Safari/537.36"
+        )
+        return {
+            "user_agent": desktop_ua,
+            "chrome_major": d_cmaj,
             "properties": {
                 "os": "Windows",
                 "browser": "Discord Client",
                 "release_channel": "stable",
-                "client_version": "1.0.9175",
-                "os_version": "10.0.22631",
+                "client_version": "1.0.9195",
+                "os_version": "10.0.26100",
                 "os_arch": "x64",
                 "app_arch": "x64",
                 "system_locale": "en-US",
-                "browser_user_agent": (
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                    "(KHTML, like Gecko) discord/1.0.9175 Chrome/128.0.6613.186 Electron/32.2.7 Safari/537.36"
-                ),
-                "browser_version": "32.2.7",
-                "client_build_number": 356945,
-                "native_build_number": 56903,
+                "has_client_mods": False,
+                "browser_user_agent": desktop_ua,
+                "browser_version": d_el,
+                "client_build_number": b_num,
+                "native_build_number": 64231,
                 "client_event_source": None,
+                "client_launch_id": launch_id,
             },
-        },
-        "web": {
-            "user_agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-            ),
-            "properties": {
-                "os": "Windows",
-                "browser": "Chrome",
-                "device": "",
-                "system_locale": "en-US",
-                "browser_user_agent": (
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-                ),
-                "browser_version": "131.0.0.0",
-                "os_version": "10",
-                "referrer": "",
-                "referring_domain": "",
-                "referrer_current": "",
-                "referring_domain_current": "",
-                "release_channel": "stable",
-                "client_build_number": 356945,
-                "client_event_source": None,
-            },
-        },
-        "mobile": {
-            "user_agent": "Discord-Android/262205;RNA",
-            "properties": {
-                "os": "Android",
-                "browser": "Discord Android",
-                "device": "Pixel 8 Pro",
-                "system_locale": "en-US",
-                "client_version": "262.5 - rn",
-                "release_channel": "googleRelease",
-                "device_vendor_id": str(uuid.uuid4()),
-                "os_version": "14",
-                "os_sdk_version": "34",
-                "client_build_number": 262205,
-                "client_event_source": None,
-            },
-        },
-    }
+        }
 
-    def get_client_profile(platform="desktop"):
-        key = str(platform or "desktop").strip().lower()
-        return CLIENT_PROFILES.get(key, CLIENT_PROFILES["desktop"])
-
-    def build_discord_rest_headers(token_value, platform="desktop", json_body=False, device_vendor_id=None):
+    def build_discord_rest_headers(token_value, platform="desktop", json_body=False, device_vendor_id=None, client_launch_id=None):
         plat_key = str(platform or "desktop").strip().lower()
-        profile = get_client_profile(plat_key)
+        ident = _resolve_live_discord_identity()
+        profile = get_client_profile(plat_key, client_launch_id=client_launch_id, device_vendor_id=device_vendor_id)
         props = dict(profile["properties"])
-        if plat_key == "mobile" and device_vendor_id:
-            props["device_vendor_id"] = str(device_vendor_id)
         super_props = base64.b64encode(
             json.dumps(props, separators=(",", ":")).encode("utf-8")
         ).decode("ascii")
@@ -1417,40 +1676,72 @@ NK.scan();
             "User-Agent": profile["user_agent"],
             "X-Super-Properties": super_props,
             "X-Discord-Locale": "en-US",
+            "X-Discord-Timezone": ident.get("timezone", "America/New_York"),
+            "X-Debug-Options": "bugReporterEnabled",
+            "Accept": "*/*",
+            "Accept-Language": "en-US,en;q=0.9",
         }
+        if plat_key in ("desktop", "web"):
+            headers["Origin"] = "https://discord.com"
+            headers["Referer"] = "https://discord.com/channels/@me"
+            headers["Sec-Fetch-Dest"] = "empty"
+            headers["Sec-Fetch-Mode"] = "cors"
+            headers["Sec-Fetch-Site"] = "same-origin"
+            if profile.get("chrome_major"):
+                cm = profile["chrome_major"]
+                if plat_key == "web":
+                    headers["Sec-CH-UA"] = f'"Chromium";v="{cm}", "Not(A:Brand";v="24", "Google Chrome";v="{cm}"'
+                else:
+                    headers["Sec-CH-UA"] = f'"Not?A_Brand";v="99", "Chromium";v="{cm}"'
+                headers["Sec-CH-UA-Mobile"] = "?0"
+                headers["Sec-CH-UA-Platform"] = '"Windows"'
         if json_body:
             headers["Content-Type"] = "application/json"
         return headers
 
-    async def verify_discord_token(token_value, platform="desktop", device_vendor_id=None):
-        """Verify a Discord token via REST before saving or opening a gateway."""
-        headers = build_discord_rest_headers(token_value, platform=platform, device_vendor_id=device_vendor_id)
-        timeout = aiohttp.ClientTimeout(total=12)
+    async def verify_discord_token(token_value, platform="desktop", device_vendor_id=None, client_launch_id=None):
+        """Verify a Discord token via REST with TLS spoofing before saving or opening a gateway."""
+        headers = build_discord_rest_headers(
+            token_value,
+            platform=platform,
+            device_vendor_id=device_vendor_id,
+            client_launch_id=client_launch_id,
+        )
+        tls_sess = _new_tls_rest_session()
+        runtime_state["last_verify_retry_after"] = 0.0
         try:
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.get("https://discord.com/api/v10/users/@me", headers=headers, allow_redirects=False) as response:
-                    try:
-                        payload = await response.json(content_type=None)
-                    except Exception:
-                        payload = None
-                    if response.status == 200 and isinstance(payload, dict) and payload.get("id"):
-                        if payload.get("bot"):
-                            return False, None, "Bot tokens are not supported. Paste a Discord user account token."
-                        return True, payload, ""
-                    if response.status == 401:
-                        return False, None, (
-                            "Discord rejected this token. Check that you copied the full user token with no extra characters."
-                        )
-                    if response.status == 403:
-                        return False, None, GatewayVoiceClient._api_error_message(403, payload, "verify this account")
-                    if response.status == 429:
-                        return False, None, "Discord rate-limited token verification. Wait a minute and try again."
-                    return False, None, GatewayVoiceClient._api_error_message(response.status, payload, "verify this account")
-        except asyncio.TimeoutError:
+            status, payload, retry_after = await _tls_rest_call(
+                "get",
+                "https://discord.com/api/v9/users/@me",
+                headers=headers,
+                timeout_s=12,
+                tls_session=tls_sess,
+            )
+            if status == 200 and isinstance(payload, dict) and payload.get("id"):
+                if payload.get("bot"):
+                    return False, None, "Bot tokens are not supported. Paste a Discord user account token."
+                return True, payload, ""
+            if status == 401:
+                return False, None, (
+                    "Discord rejected this token. Check that you copied the full user token with no extra characters."
+                )
+            if status == 403:
+                return False, None, GatewayVoiceClient._api_error_message(403, payload, "verify this account")
+            if status == 429:
+                runtime_state["last_verify_retry_after"] = float(retry_after or 5.0)
+                return False, None, "Discord rate-limited token verification. Wait a minute and try again."
+            return False, None, GatewayVoiceClient._api_error_message(status, payload, "verify this account")
+        except (asyncio.TimeoutError, TimeoutError):
             return False, None, "Discord did not answer the token check. Check your connection and try again."
         except Exception as error:
             print(f"[VC Manager] Token verification failed: {sanitize_log_text(error)}", type_="ERROR")
             return False, None, "Could not reach Discord to verify this token. Check your connection, VPN, or firewall."
+        finally:
+            if tls_sess is not None:
+                try:
+                    await tls_sess.close()
+                except Exception:
+                    pass
 
     class GatewayVoiceClient:
         def __init__(
@@ -1468,7 +1759,7 @@ NK.scan();
             self.name = name
             self.record_id = str(record_id or "")
             self.platform = str(platform or "desktop").strip().lower()
-            if self.platform not in ("desktop", "web", "mobile"):
+            if self.platform not in ("desktop", "web", "mobile", "vr"):
                 self.platform = "desktop"
             self.presence_status = str(presence_status or "online").strip().lower()
             if self.presence_status not in ("online", "idle", "dnd", "invisible"):
@@ -1478,9 +1769,12 @@ NK.scan();
             )
             self.lock_channel = bool(lock_channel)
             self.device_vendor_id = str(device_vendor_id or uuid.uuid4())
+            self.client_launch_id = str(uuid.uuid4())
             self._last_anti_move_at = 0.0
             self.ws = None
             self.http_session = None
+            self.tls_session = None
+            self._tls_target = None
             self.session_id = None
             self.resume_gateway_url = None
             self.user_id = None
@@ -1580,7 +1874,7 @@ NK.scan();
 
         async def set_platform(self, platform_value):
             plat = str(platform_value or "desktop").strip().lower()
-            if plat not in ("desktop", "web", "mobile"):
+            if plat not in ("desktop", "web", "mobile", "vr"):
                 return False
             if plat == self.platform:
                 return True
@@ -1782,7 +2076,7 @@ NK.scan();
             explanations = {
                 1006: (
                     "Gateway reconnecting",
-                    "The connection to Discord ended unexpectedly (code 1006). VC Manager will open a fresh session.",
+                    "The Discord connection dropped (code 1006). VC Manager will open a fresh session.",
                     True,
                     5,
                 ),
@@ -1818,8 +2112,8 @@ NK.scan();
             api_code = payload.get("code")
             if status == 401:
                 return (
-                    "Discord rejected this token. It may be expired, reset, or copied incorrectly. "
-                    "Remove the account and add a fresh token. VC Manager will not retry it automatically."
+                    "Discord rejected this token. It may be expired, reset, or malformed. "
+                    "Remove the account and add a fresh token. VC Manager will not retry it."
                 )
             if status == 403:
                 details = f" Discord said: {api_message}." if api_message else ""
@@ -1835,47 +2129,70 @@ NK.scan();
             if status == 429:
                 return "Discord rate-limited this account. VC Manager paused requests; wait before trying again."
             if status >= 500:
-                return "Discord is temporarily unavailable. VC Manager will retry after a cooldown."
+                return "Discord is unavailable right now. VC Manager will retry after a cooldown."
             details = f" Discord said: {api_message}." if api_message else ""
             return f"Discord returned HTTP {status} while trying to {operation}.{details}"
+
+        async def _ensure_tls_session(self):
+            desired_target = runtime_state.get("working_tls_target")
+            if self.tls_session is not None:
+                is_closed = bool(getattr(self.tls_session, "_closed", False) or getattr(self.tls_session, "closed", False))
+                target_changed = bool(desired_target and self._tls_target and desired_target != self._tls_target)
+                if is_closed or target_changed:
+                    try:
+                        await self.tls_session.close()
+                    except Exception:
+                        pass
+                    self.tls_session = None
+                    self._tls_target = None
+            if self.tls_session is None:
+                self.tls_session = _new_tls_rest_session()
+                self._tls_target = runtime_state.get("working_tls_target")
+            return self.tls_session
 
         async def _api_get(self, path, operation, attempts=2):
             if self._terminal_failure:
                 return None
-            if self.http_session is None or self.http_session.closed:
+            tls_sess = await self._ensure_tls_session()
+            if tls_sess is None and (self.http_session is None or self.http_session.closed):
                 self.http_session = self._new_http_session()
-            url = f"https://discord.com/api/v10{path}"
-            headers = build_discord_rest_headers(self.token, platform=self.platform, device_vendor_id=self.device_vendor_id)
-            timeout = aiohttp.ClientTimeout(total=15)
+            url = f"https://discord.com/api/v9{path}"
+            headers = build_discord_rest_headers(
+                self.token,
+                platform=self.platform,
+                device_vendor_id=self.device_vendor_id,
+                client_launch_id=self.client_launch_id,
+            )
             for attempt in range(max(1, attempts)):
                 try:
-                    async with self.http_session.get(url, headers=headers, timeout=timeout, allow_redirects=False) as response:
-                        try:
-                            payload = await response.json(content_type=None)
-                        except Exception:
-                            payload = None
-                        if response.status == 200:
-                            return payload
-                        error = self._api_error_message(response.status, payload, operation)
-                        if response.status == 401:
-                            self._terminal_failure = True
-                            self._set_status("Token rejected", error)
-                            return None
-                        if response.status == 429 and attempt + 1 < attempts:
-                            retry_after = 2.0
-                            if isinstance(payload, dict):
-                                try:
-                                    retry_after = min(max(float(payload.get("retry_after", 2.0)), 1.0), 15.0)
-                                except (TypeError, ValueError):
-                                    pass
-                            await asyncio.sleep(retry_after)
-                            continue
-                        self._set_status("Request blocked" if response.status == 403 else "Request failed", error)
+                    status, payload, retry_after = await _tls_rest_call(
+                        "get",
+                        url,
+                        headers=headers,
+                        timeout_s=15,
+                        tls_session=tls_sess,
+                        aiohttp_session=self.http_session,
+                    )
+                    if status == 200:
+                        return payload
+                    error = self._api_error_message(status, payload, operation)
+                    if status == 401:
+                        self._terminal_failure = True
+                        self._set_status("Token rejected", error)
                         return None
-                except asyncio.TimeoutError:
+                    if status == 429 and attempt + 1 < attempts:
+                        ra = float(retry_after) if retry_after is not None else 2.0
+                        if ra > 15.0:
+                            self._set_status("Rate limited", error)
+                            return None
+                        await asyncio.sleep(max(ra, 1.0))
+                        continue
+                    self._set_status("Request blocked" if status == 403 else "Request failed", error)
+                    return None
+                except (asyncio.TimeoutError, TimeoutError):
                     if attempt + 1 >= attempts:
                         self._set_status("Request timed out", f"Discord did not answer while trying to {operation}. Check the connection and try again.")
-                except aiohttp.ClientError as error:
+                except Exception as error:
                     if attempt + 1 >= attempts:
                         print(f"[VC Manager] {self.name} API transport error: {type(error).__name__}: {sanitize_log_text(error)}", type_="ERROR")
                         self._set_status("Network error", f"Nighty could not {operation}. Check the connection, VPN, or firewall.")
@@ -1904,7 +2221,7 @@ NK.scan();
 
         async def fetch_voice_channels(self, guild_id, force=False):
             guild_id = str(guild_id or "").strip()
-            if not guild_id.isdigit():
+            if not is_valid_snowflake(guild_id):
                 return []
             if guild_id in self.channel_cache and not force:
                 return list(self.channel_cache[guild_id])
@@ -1991,39 +2308,43 @@ NK.scan();
                 if any(str(ch.get("id") or "") == cid_str for ch in ch_list):
                     return ""
             try:
-                if self.http_session is None or self.http_session.closed:
+                tls_sess = await self._ensure_tls_session()
+                if tls_sess is None and (self.http_session is None or self.http_session.closed):
                     self.http_session = self._new_http_session()
-                url = f"https://discord.com/api/v10/channels/{int(channel_id)}"
-                headers = build_discord_rest_headers(self.token, platform=self.platform, device_vendor_id=self.device_vendor_id)
-                timeout = aiohttp.ClientTimeout(total=10)
+                url = f"https://discord.com/api/v9/channels/{int(channel_id)}"
+                headers = build_discord_rest_headers(
+                    self.token,
+                    platform=self.platform,
+                    device_vendor_id=self.device_vendor_id,
+                    client_launch_id=self.client_launch_id,
+                )
 
                 for attempt in range(2):
-                    async with self.http_session.get(url, headers=headers, timeout=timeout, allow_redirects=False) as response:
-                        if response.status == 200:
-                            return ""
-                        try:
-                            payload = await response.json(content_type=None)
-                        except Exception:
-                            payload = None
-                        if response.status == 401:
-                            self._terminal_failure = True
-                            return self._api_error_message(401, payload, "open the selected voice channel")
-                        if response.status == 403:
-                            return self._api_error_message(403, payload, "open the selected voice channel")
-                        if response.status == 404:
-                            return "This account cannot access the selected channel. Check its server membership and channel permissions."
-                        if response.status == 429:
-                            retry_after = 1.0
-                            try:
-                                retry_after = min(max(float(payload.get("retry_after", 1.0)), 0.25), 3.0)
-                            except Exception:
-                                pass
-                            if attempt == 0:
-                                await asyncio.sleep(retry_after)
-                                continue
-                            return "Discord rate-limited this account. VC Manager paused the request. Wait a few minutes, then try again."
-                        return self._api_error_message(response.status, payload, "open the selected voice channel")
-            except TimeoutError:
+                    status, payload, retry_after = await _tls_rest_call(
+                        "get",
+                        url,
+                        headers=headers,
+                        timeout_s=10,
+                        tls_session=tls_sess,
+                        aiohttp_session=self.http_session,
+                    )
+                    if status == 200:
+                        return ""
+                    if status == 401:
+                        self._terminal_failure = True
+                        return self._api_error_message(401, payload, "open the selected voice channel")
+                    if status == 403:
+                        return self._api_error_message(403, payload, "open the selected voice channel")
+                    if status == 404:
+                        return "This account cannot access the selected channel. Check its server membership and channel permissions."
+                    if status == 429:
+                        ra = float(retry_after) if retry_after is not None else 1.0
+                        if attempt == 0 and ra <= 5.0:
+                            await asyncio.sleep(max(ra, 0.5))
+                            continue
+                        return "Discord rate-limited this account. VC Manager paused the request. Wait a few minutes, then try again."
+                    return self._api_error_message(status, payload, "open the selected voice channel")
+            except (asyncio.TimeoutError, TimeoutError):
                 return "Discord did not answer the channel check. Check your connection and try again."
             except Exception as e:
                 print(f"[VC Manager] Could not check channel access for {self.name}: {sanitize_log_text(e)}", type_="ERROR")
@@ -2041,15 +2362,17 @@ NK.scan();
                     },
                 })
                 return
-            profile = get_client_profile(self.platform)
+            profile = get_client_profile(
+                self.platform,
+                client_launch_id=self.client_launch_id,
+                device_vendor_id=self.device_vendor_id,
+            )
             ident_props = dict(profile["properties"])
-            if self.platform == "mobile" and self.device_vendor_id:
-                ident_props["device_vendor_id"] = self.device_vendor_id
             await gateway_ws.send_json({
                 "op": 2,
                 "d": {
                     "token": self.token,
-                    "capabilities": 16381,
+                    "capabilities": 30717,
                     "properties": ident_props,
                     "presence": {
                         "status": self.presence_status,
@@ -2058,6 +2381,9 @@ NK.scan();
                         "afk": self.presence_status == "idle",
                     },
                     "compress": False,
+                    "client_state": {
+                        "guild_versions": {},
+                    },
                 },
             })
 
@@ -2284,7 +2610,7 @@ NK.scan();
             return self.watchdog_task
 
         async def start_gateway(self):
-            if self._terminal_failure or runtime_state.get("closed", False):
+            if self._closing or self._terminal_failure or runtime_state.get("closed", False):
                 return False
             self._ensure_watchdog()
             if self._gateway_transport_alive():
@@ -2307,7 +2633,6 @@ NK.scan();
                 return self._gateway_transport_alive()
             self._starting = True
             try:
-                self._closing = False
                 self._set_status("Connecting")
                 if self.http_session is None or self.http_session.closed:
                     self.http_session = self._new_http_session()
@@ -2327,9 +2652,15 @@ NK.scan();
 
                 connection_error = None
                 self.ws = None
+                ws_headers = {
+                    "User-Agent": get_client_profile(self.platform, client_launch_id=self.client_launch_id, device_vendor_id=self.device_vendor_id)["user_agent"],
+                    "Accept-Language": "en-US,en;q=0.9",
+                }
+                if self.platform not in ("mobile", "vr"):
+                    ws_headers["Origin"] = "https://discord.com"
                 for gateway_base in gateway_bases:
                     gateway_base = self._normalise_gateway_base(gateway_base)
-                    gateway_url = f"{gateway_base.rstrip('/')}/?v=10&encoding=json"
+                    gateway_url = f"{gateway_base.rstrip('/')}/?v=9&encoding=json"
                     try:
                         self.ws = await asyncio.wait_for(
                             self.http_session.ws_connect(
@@ -2338,7 +2669,7 @@ NK.scan();
                                 autoclose=True,
                                 autoping=True,
                                 max_msg_size=0,
-                                headers={"User-Agent": get_client_profile(self.platform)["user_agent"]},
+                                headers=ws_headers,
                             ),
                             timeout=20,
                         )
@@ -2373,6 +2704,12 @@ NK.scan();
                     self._gateway_loop(gateway_ws, gateway_generation)
                 )
                 if self.listener_task is None:
+                    try:
+                        await gateway_ws.close(code=4000)
+                    except Exception:
+                        pass
+                    if self.ws is gateway_ws:
+                        self.ws = None
                     self._set_status("Gateway failed", "Nighty could not start the account gateway task. Restart Nighty and try again.")
                     return False
                 return True
@@ -2411,7 +2748,7 @@ NK.scan();
                         else:
                             self._set_status(
                                 "Heartbeat failed",
-                                "Heartbeat ACK timed out. Enable Alt Auto-Reconnect to recover automatically.",
+                                "Heartbeat ACK timed out. Enable Alt Auto-Reconnect to recover on its own.",
                             )
                         await gateway_ws.close(code=4000, message=b"Heartbeat ACK timeout")
                         return
@@ -2863,7 +3200,7 @@ NK.scan();
                 if self._gateway_generation != expected_generation or self.ws is not expected_ws:
                     self._set_status(
                         "Gateway reconnecting",
-                        "Discord replaced the connection while this account was signing in. Try Join again shortly.",
+                        "Discord replaced the connection while this account was signing in. Try Join again in a moment.",
                     )
                     return False
                 self._set_status(
@@ -2887,7 +3224,7 @@ NK.scan();
                 if not self.last_error:
                     self._set_status(
                         "Signing in" if self._gateway_transport_alive() else "Login failed",
-                        "Discord has not confirmed this account yet. Try Join again shortly."
+                        "Discord has not confirmed this account yet. Try Join again in a moment."
                         if self._gateway_transport_alive() else
                         "The account gateway closed before Discord confirmed the login. Check the account in Discord.",
                     )
@@ -3336,6 +3673,12 @@ NK.scan();
             if self.http_session and not self.http_session.closed:
                 await self.http_session.close()
             self.http_session = None
+            if self.tls_session is not None:
+                try:
+                    await self.tls_session.close()
+                except Exception:
+                    pass
+                self.tls_session = None
             self.status = "Closed"
 
     def init_token_clients():
@@ -3572,22 +3915,35 @@ NK.scan();
         if not token:
             return False, "Nighty's active Discord session token is unavailable."
 
-        url = f"https://discord.com/api/v10/channels/{channel.id}/voice-status"
-        headers = build_discord_rest_headers(token, platform="desktop", json_body=True)
+        url = f"https://discord.com/api/v9/channels/{channel.id}/voice-status"
+        prim_launch_id = runtime_state.setdefault("primary_client_launch_id", str(uuid.uuid4()))
+        headers = build_discord_rest_headers(token, platform="web", json_body=True, client_launch_id=prim_launch_id)
+        tls_sess = _new_tls_rest_session()
         try:
-            timeout = aiohttp.ClientTimeout(total=15)
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.put(url, headers=headers, json={"status": status_value or None}, allow_redirects=False) as response:
-                    if response.status in (200, 204):
-                        return True, status_value
-                    if response.status == 403:
-                        return False, "Discord denied the Voice Channel Status permission."
-                    if response.status == 429:
-                        return False, "Discord rate-limited the status update. Try again shortly."
-                    return False, f"Discord rejected the status update (HTTP {response.status})."
+            status_code, _, _ = await _tls_rest_call(
+                "put",
+                url,
+                headers=headers,
+                timeout_s=15,
+                json_data={"status": status_value or None},
+                tls_session=tls_sess,
+            )
+            if status_code in (200, 204):
+                return True, status_value
+            if status_code == 403:
+                return False, "Discord denied the Voice Channel Status permission."
+            if status_code == 429:
+                return False, "Discord rate-limited the status update. Try again in a moment."
+            return False, f"Discord rejected the status update (HTTP {status_code})."
         except Exception as e:
             print(f"[VC Manager] Voice channel status update failed: {sanitize_log_text(e)}", type_="ERROR")
             return False, "The voice channel status request failed."
+        finally:
+            if tls_sess is not None:
+                try:
+                    await tls_sess.close()
+                except Exception:
+                    pass
 
     def format_duration(seconds):
         seconds = int(seconds)
@@ -5593,25 +5949,34 @@ NK.scan();
                 return
 
             if action == "join_all":
-                joined_count = 0
-                total = len(token_clients)
-                jobs = []
-                job_clients = []
-                for tid, client in token_clients.items():
-                    g_id, c_id, _ = resolve_token_join_destination(tid)
-                    if g_id and c_id:
-                        job_clients.append(client)
-                        jobs.append(client.join_vc(
+                if runtime_state.get("bulk_action_busy"):
+                    return await ctx.send_v2("Managed Accounts", "Another bulk action is already running. Wait for it to finish.")
+                runtime_state["bulk_action_busy"] = True
+                try:
+                    total = len(token_clients)
+                    async def _staggered_slash_join(delay_s, cl, g_id, c_id):
+                        if delay_s > 0:
+                            await asyncio.sleep(delay_s)
+                        return await cl.join_vc(
                             g_id, c_id,
                             mute=bulk_voice_state["mute"],
                             deaf=bulk_voice_state["deaf"],
                             stream=bulk_voice_state["stream"],
                             video=bulk_voice_state["video"],
-                        ))
-                results = await asyncio.gather(*jobs, return_exceptions=True) if jobs else []
-                joined_count = sum(r is True for r in results)
-                update_token_table_rows()
-                await ctx.send_v2("Managed Accounts", f"Joined **{joined_count} / {total}** managed accounts.")
+                        )
+                    jobs = []
+                    cum_delay = 0.0
+                    for tid, client in token_clients.items():
+                        g_id, c_id, _ = resolve_token_join_destination(tid)
+                        if g_id and c_id:
+                            jobs.append(_staggered_slash_join(cum_delay, client, g_id, c_id))
+                            cum_delay += random.uniform(1.0, 2.0)
+                    results = await asyncio.gather(*jobs, return_exceptions=True) if jobs else []
+                    joined_count = sum(r is True for r in results)
+                    update_token_table_rows()
+                    await ctx.send_v2("Managed Accounts", f"Joined **{joined_count} / {total}** managed accounts.")
+                finally:
+                    runtime_state["bulk_action_busy"] = False
                 return
 
             if action == "leave_all":
@@ -5633,32 +5998,46 @@ NK.scan();
                 return
 
             if action == "check_all":
-                clients_list = list(token_clients.values())
-                healthy = 0
-                flagged_lines = []
-                for idx, client in enumerate(clients_list):
-                    if idx > 0:
-                        await asyncio.sleep(0.35)
-                    ok, _, err = await verify_discord_token(
-                        client.token,
-                        platform=client.platform,
-                        device_vendor_id=client.device_vendor_id,
-                    )
-                    if ok:
-                        healthy += 1
-                        client._terminal_failure = False
-                    else:
-                        if "rejected this token" in err.lower():
-                            client._terminal_failure = True
-                            client._set_status("Token rejected", err)
+                if runtime_state.get("bulk_action_busy"):
+                    return await ctx.send_v2("Token Health Check", "Another bulk action is already running. Wait for it to finish.")
+                runtime_state["bulk_action_busy"] = True
+                try:
+                    clients_list = list(token_clients.values())
+                    healthy = 0
+                    flagged_lines = []
+                    rate_limited = False
+                    for idx, client in enumerate(clients_list):
+                        if idx > 0:
+                            await asyncio.sleep(1.0)
+                        ok, _, err = await verify_discord_token(
+                            client.token,
+                            platform=client.platform,
+                            device_vendor_id=client.device_vendor_id,
+                            client_launch_id=client.client_launch_id,
+                        )
+                        if ok:
+                            healthy += 1
+                            client._terminal_failure = False
                         else:
-                            client._set_status("Check failed", err)
-                        flagged_lines.append(f"- **{client.name}**: {err}")
-                update_token_table_rows()
-                summary = f"**Healthy:** {healthy} / {len(clients_list)}"
-                if flagged_lines:
-                    summary += "\n\n**Flagged:**\n" + "\n".join(flagged_lines)
-                await ctx.send_v2("Token Health Check", summary)
+                            if "rate-limited" in err.lower():
+                                rate_limited = True
+                                flagged_lines.append(f"- **{client.name}**: {err} (stopped check early to avoid rate limits)")
+                                break
+                            if "rejected this token" in err.lower():
+                                client._terminal_failure = True
+                                client._set_status("Token rejected", err)
+                            else:
+                                client._set_status("Check failed", err)
+                            flagged_lines.append(f"- **{client.name}**: {err}")
+                    update_token_table_rows()
+                    summary = f"**Healthy:** {healthy} / {len(clients_list)}"
+                    if rate_limited:
+                        summary += " (paused on Discord 429)"
+                    if flagged_lines:
+                        summary += "\n\n**Flagged:**\n" + "\n".join(flagged_lines)
+                    await ctx.send_v2("Token Health Check", summary)
+                finally:
+                    runtime_state["bulk_action_busy"] = False
                 return
 
             if action == "watch":
@@ -6616,7 +6995,7 @@ const createDropdown = (mountEl, opts) => {
     CONN_HTML = r"""
 <div class="stack conn-wrap">
   <div class="between">
-    <h3 class="card-h">VC Manager <span class="count-pill" id="c-ver">v5.1.0</span></h3>
+    <h3 class="card-h">VC Manager <span class="count-pill" id="c-ver">v5.2.0</span></h3>
     <button type="button" class="btn sm" id="c-ref">Refresh</button>
   </div>
   <div class="field">
@@ -6654,7 +7033,7 @@ const chDD = createDropdown(nk.$('#c-ch-dd'), {
 const apply = st => {
   if (!st) return;
   S = st;
-  nk.$('#c-ver').textContent = 'v' + (S.version || '5.1.0');
+  nk.$('#c-ver').textContent = 'v' + (S.version || '5.2.0');
   nk.$('#c-join').disabled = !!S.connected;
   nk.$('#c-leave').disabled = !S.connected;
 
@@ -7267,7 +7646,7 @@ if (window.NK && NK.ensureState) NK.ensureState(nk.key, apply); else nk.call('ge
 """
     TOK_ADD_JS = SHARED_JS_HELPERS + r"""
 const platDD = createDropdown(nk.$('#ta-plat-dd'), { placeholder: 'Desktop' });
-platDD.setItems([{ id: 'desktop', title: 'Desktop' }, { id: 'web', title: 'Web' }, { id: 'mobile', title: 'Mobile' }], 'desktop');
+platDD.setItems([{ id: 'desktop', title: 'Desktop' }, { id: 'web', title: 'Web' }, { id: 'mobile', title: 'Mobile' }, { id: 'vr', title: 'VR' }], 'desktop');
 
 const apply = S => {
   if (!S) return;
@@ -7391,6 +7770,7 @@ const PLAT_ITEMS = [
   { id: 'desktop', title: 'Desktop' },
   { id: 'web', title: 'Web' },
   { id: 'mobile', title: 'Mobile' },
+  { id: 'vr', title: 'VR' },
 ];
 presDD.setItems(PRES_ITEMS, 'online');
 platDD.setItems(PLAT_ITEMS, 'desktop');
@@ -7553,7 +7933,7 @@ const openMenu = (acct, anchor) => {
   sep(); lbl('Presence');
   [['online', 'Online'], ['idle', 'Idle'], ['dnd', 'DND'], ['invisible', 'Invisible']].forEach(([v, t]) => item(t, { action: 'presence', value: v }, '', acct.presence_status === v ? 'Active' : ''));
   sep(); lbl('Platform');
-  [['desktop', 'Desktop'], ['web', 'Web'], ['mobile', 'Mobile']].forEach(([v, t]) => item(t, { action: 'platform', value: v }, '', acct.platform === v ? 'Active' : ''));
+  [['desktop', 'Desktop'], ['web', 'Web'], ['mobile', 'Mobile'], ['vr', 'VR']].forEach(([v, t]) => item(t, { action: 'platform', value: v }, '', acct.platform === v ? 'Active' : ''));
   sep();
   item('Copy Token', { action: 'copy_token' });
   item('Remove Account', { action: 'remove' }, 'danger');
@@ -9062,7 +9442,7 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
             tok = clean_token_input(payload.get("token"))
             label_in = str(payload.get("name") or "").strip()[:64]
             plat = str(payload.get("platform") or "desktop").strip().lower()
-            if plat not in ("desktop", "web", "mobile"):
+            if plat not in ("desktop", "web", "mobile", "vr"):
                 plat = "desktop"
 
             if not tok:
@@ -9190,10 +9570,13 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
                     skipped += 1
                     continue
                 if idx > 0:
-                    await asyncio.sleep(0.35)
+                    await asyncio.sleep(1.0)
                 vid = str(uuid.uuid4())
-                ok, uinfo, _ = await verify_discord_token(tok, device_vendor_id=vid)
+                ok, uinfo, err_msg = await verify_discord_token(tok, device_vendor_id=vid)
                 if not ok or not uinfo:
+                    if "rate-limited" in str(err_msg or "").lower():
+                        skipped += len(lines) - idx
+                        break
                     skipped += 1
                     continue
                 uid = str(uinfo.get("id") or "")
@@ -9270,59 +9653,87 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
         if not clients:
             tab.toast("No managed accounts", "Add an account first.", "ERROR")
             return
-        if act == "join_all":
-            jobs, jclients = [], []
-            for tid, cl in clients:
-                gid, cid, _ = resolve_token_join_destination(tid)
-                if gid and cid:
-                    jclients.append(cl)
-                    jobs.append(cl.join_vc(gid, cid, mute=bulk_voice_state["mute"], deaf=bulk_voice_state["deaf"], stream=bulk_voice_state["stream"], video=bulk_voice_state["video"]))
-            res = await asyncio.gather(*jobs, return_exceptions=True) if jobs else []
-            ok_c = sum(r is True for r in res)
-            push_dashboard_state()
-            tab.toast("Join All", f"Connected {ok_c} of {len(clients)} accounts.", "SUCCESS" if ok_c == len(clients) else "INFO")
-        elif act == "apply_controls":
-            conn = [cl for _, cl in clients if cl.is_in_vc]
-            if not conn:
-                tab.toast("None connected", "Connect at least one account first.", "ERROR")
-                return
-            res = await asyncio.gather(*(cl.set_voice_controls(**bulk_voice_state) for cl in conn), return_exceptions=True)
-            push_dashboard_state()
-            tab.toast("Bulk Controls", f"Updated {sum(r is True for r in res)} / {len(conn)} accounts.", "SUCCESS")
-        elif act == "check_all":
-            healthy, flagged = 0, 0
-            for idx, (_, cl) in enumerate(clients):
-                if idx > 0:
-                    await asyncio.sleep(0.35)
-                ok, _, err = await verify_discord_token(
-                    cl.token,
-                    platform=cl.platform,
-                    device_vendor_id=cl.device_vendor_id,
-                )
-                if ok:
-                    healthy += 1
-                    cl._terminal_failure = False
-                else:
-                    flagged += 1
-                    if "rejected this token" in err.lower():
-                        cl._terminal_failure = True
-                        cl._set_status("Token rejected", err)
+        now_m = time.monotonic()
+        if runtime_state.get("bulk_action_busy") or (now_m - float(runtime_state.get("bulk_action_last_at", 0.0))) < 1.0:
+            tab.toast("Busy", "A bulk action is already running. Wait a moment.", "INFO")
+            return
+        runtime_state["bulk_action_busy"] = True
+        runtime_state["bulk_action_last_at"] = now_m
+        try:
+            if act == "join_all":
+                async def _staggered_ui_join(delay_s, cl, gid, cid):
+                    if delay_s > 0:
+                        await asyncio.sleep(delay_s)
+                    return await cl.join_vc(
+                        gid, cid,
+                        mute=bulk_voice_state["mute"],
+                        deaf=bulk_voice_state["deaf"],
+                        stream=bulk_voice_state["stream"],
+                        video=bulk_voice_state["video"],
+                    )
+                jobs = []
+                cum_delay = 0.0
+                for tid, cl in clients:
+                    gid, cid, _ = resolve_token_join_destination(tid)
+                    if gid and cid:
+                        jobs.append(_staggered_ui_join(cum_delay, cl, gid, cid))
+                        cum_delay += random.uniform(1.0, 2.0)
+                res = await asyncio.gather(*jobs, return_exceptions=True) if jobs else []
+                ok_c = sum(r is True for r in res)
+                push_dashboard_state()
+                tab.toast("Join All", f"Connected {ok_c} of {len(clients)} accounts.", "SUCCESS" if ok_c == len(clients) else "INFO")
+            elif act == "apply_controls":
+                conn = [cl for _, cl in clients if cl.is_in_vc]
+                if not conn:
+                    tab.toast("None connected", "Connect at least one account first.", "ERROR")
+                    return
+                res = await asyncio.gather(*(cl.set_voice_controls(**bulk_voice_state) for cl in conn), return_exceptions=True)
+                push_dashboard_state()
+                tab.toast("Bulk Controls", f"Updated {sum(r is True for r in res)} / {len(conn)} accounts.", "SUCCESS")
+            elif act == "check_all":
+                healthy, flagged = 0, 0
+                rate_limited = False
+                for idx, (_, cl) in enumerate(clients):
+                    if idx > 0:
+                        await asyncio.sleep(1.0)
+                    ok, _, err = await verify_discord_token(
+                        cl.token,
+                        platform=cl.platform,
+                        device_vendor_id=cl.device_vendor_id,
+                        client_launch_id=cl.client_launch_id,
+                    )
+                    if ok:
+                        healthy += 1
+                        cl._terminal_failure = False
                     else:
-                        cl._set_status("Check failed", err)
-            push_dashboard_state()
-            tab.toast("Health Check", f"{healthy} healthy, {flagged} flagged.", "SUCCESS" if flagged == 0 else "ERROR")
-        elif act == "reconnect_all":
-            res = await asyncio.gather(*(cl.force_reconnect() for _, cl in clients), return_exceptions=True)
-            push_dashboard_state()
-            tab.toast("Reconnect All", f"Reconnected {sum(r is True for r in res)} / {len(clients)} gateways.", "SUCCESS")
-        elif act == "leave_all":
-            conn = [cl for _, cl in clients if cl.is_in_vc or cl.desired_channel_id]
-            if not conn:
-                tab.toast("Nothing to leave", "No managed accounts are in voice.", "INFO")
-                return
-            res = await asyncio.gather(*(cl.leave_vc() for cl in conn), return_exceptions=True)
-            push_dashboard_state()
-            tab.toast("Leave All", f"Disconnected {sum(r is True for r in res)} / {len(conn)} accounts.", "SUCCESS")
+                        if "rate-limited" in err.lower():
+                            rate_limited = True
+                            break
+                        flagged += 1
+                        if "rejected this token" in err.lower():
+                            cl._terminal_failure = True
+                            cl._set_status("Token rejected", err)
+                        else:
+                            cl._set_status("Check failed", err)
+                push_dashboard_state()
+                if rate_limited:
+                    tab.toast("Health Check Paused", f"{healthy} healthy, {flagged} flagged (stopped on Discord 429).", "ERROR")
+                else:
+                    tab.toast("Health Check", f"{healthy} healthy, {flagged} flagged.", "SUCCESS" if flagged == 0 else "ERROR")
+            elif act == "reconnect_all":
+                res = await asyncio.gather(*(cl.force_reconnect() for _, cl in clients), return_exceptions=True)
+                push_dashboard_state()
+                tab.toast("Reconnect All", f"Reconnected {sum(r is True for r in res)} / {len(clients)} gateways.", "SUCCESS")
+            elif act == "leave_all":
+                conn = [cl for _, cl in clients if cl.is_in_vc or cl.desired_channel_id]
+                if not conn:
+                    tab.toast("Nothing to leave", "No managed accounts are in voice.", "INFO")
+                    return
+                res = await asyncio.gather(*(cl.leave_vc() for cl in conn), return_exceptions=True)
+                push_dashboard_state()
+                tab.toast("Leave All", f"Disconnected {sum(r is True for r in res)} / {len(conn)} accounts.", "SUCCESS")
+        finally:
+            runtime_state["bulk_action_busy"] = False
 
     async def nk_dest_select_account(acct_id):
         nonlocal selected_token_id, selected_token_guild_id, selected_token_channel_id, dest_servers_cache, dest_channels_cache, dest_hint_text
@@ -9713,7 +10124,7 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
         headers = {"User-Agent": f"Nighty-VC-Manager/{SCRIPT_VERSION}"}
         try:
             async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
-                async with session.get(VERSION_SOURCE_URL) as response:
+                async with session.get(VERSION_SOURCE_URL, allow_redirects=False) as response:
                     if response.status != 200:
                         return
                     raw_head = await response.content.read(8192)

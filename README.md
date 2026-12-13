@@ -4,7 +4,7 @@
 
 Voice controls, session tracking, automation, slash commands, and multi-account connections for Nighty.
 
-[![Version](https://img.shields.io/badge/version-5.1.0-5865F2?style=flat-square)](./VCManager.py)
+[![Version](https://img.shields.io/badge/version-5.2.0-5865F2?style=flat-square)](./VCManager.py)
 [![NightyScript](https://img.shields.io/badge/NightyScript-5.1-111827?style=flat-square)](https://github.com/aboveproof/nighty-docs)
 [![Python](https://img.shields.io/badge/Python-3.14-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)](https://github.com/aboveproof/Nighty-VC-Manager/blob/main/LICENSE)
@@ -20,7 +20,23 @@ You control your primary Nighty account and optional secondary accounts from one
 > [!WARNING]
 > Nighty is a Discord selfbot. Selfbots and user-account automation can violate Discord's Terms of Service and put accounts at risk. This project is unaffiliated with Discord or Nighty. You assume responsibility for your usage.
 
-## Changelog (v5.1.0)
+## Changelog (v5.2.0)
+
+### TLS Spoofing, Client Identity & VR Platform
+- Added `curl_cffi` Chrome TLS impersonation and persistent per-account cookie jars (`__dcfduid` / `__sdcfduid`) across alt REST requests (`verify_discord_token`, `_api_get`, `_channel_access_error`) and primary voice-channel status updates, with fallback to generic `"chrome"` and `aiohttp`.
+- Added live Discord client identity syncing from Nighty's `bot.http` (`User-Agent`, Chrome version, `client_build_number`, and TLS target) so alt profiles stay current instead of relying on stale hardcoded versions.
+- Switched REST and Gateway connections to official Discord user-client `v9` endpoints (`/api/v9/`, `/?v=9&encoding=json`) with `capabilities: 30717`, `client_state`, per-account `client_launch_id`, and platform-matched `Sec-CH-UA*`, `Sec-Fetch-*`, `Origin`, `Referer`, and `X-Discord-Timezone` headers.
+- Added **VR** (`Discord VR` on Meta Quest / Android) to **Add Account**, **Account Destination**, and the **Managed Accounts** `⋮` platform menu.
+- Added cumulative `1.0s–2.0s` staggered delays to **Join All** and `/vc alts join_all`, plus `1.0s` pacing and `429` `Retry-After` handling on **Check All** and **Bulk Import**.
+
+### Reliability & Security Fixes
+- Added missing `Optional` import for `/vc alts` type annotations.
+- Added a shared `bulk_action_busy` lock and `1.0s` cooldown across UI and slash bulk account actions.
+- Prevented `start_gateway()` from resurrecting closed clients, closed `tls_session` and cancelled `_stream_ping_task` on hot-reload, and preserved undecryptable Windows DPAPI blobs on disk instead of wiping them on save.
+- Enforced `is_valid_snowflake()` in `fetch_voice_channels()`, added `allow_redirects=False` to update checks, and removed remaining `-ly` adverbs from user-facing error strings.
+
+<details>
+<summary><strong>Previous Release: v5.1.0</strong></summary>
 
 ### Alt Stream Viewing
 - Added Discord Gateway stream-watching support (`op 20` `STREAM_WATCH`, `op 21` `STREAM_PING` keepalive, and `op 19` `STREAM_DELETE`) so connected alt accounts can view active Go Live streams in their voice channel.
@@ -28,6 +44,8 @@ You control your primary Nighty account and optional secondary accounts from one
 - Added per-account **View Stream** and **Stop Viewing Stream** actions in the **Managed Accounts** `⋮` menu, plus a live `Viewing <streamer>` status line under each account's destination.
 - Added `/vc alts watch [target]` and `/vc alts unwatch` slash actions to control stream viewing from Discord.
 - Added per-account stream locks, click cooldowns, ASCII snowflake validation, markdown sanitization, and automatic stream-state cleanup on `STREAM_DELETE`, disconnects, channel moves, and server/channel removals.
+
+</details>
 
 <details>
 <summary><strong>Previous Release: v5.0.0</strong></summary>
@@ -89,9 +107,9 @@ The stream and camera toggles update Discord voice-state flags. Media transmissi
 - **Voice Activity Alerts**, **Auto-Follow User**, **Auto-Disconnect Timer** (`0` to `120` minutes), **Presets**, **Watchlist**, and **Channel Capacity Sniper**.
 
 ### Multi-Account Management
-- Add accounts with masked token input, Discord `/users/@me` verification, duplicate checks, and platform selection (**Desktop**, **Web**, **Mobile**).
+- Add accounts with masked token input, Discord `/users/@me` verification, duplicate checks, and platform selection (**Desktop**, **Web**, **Mobile**, **VR**).
 - Bulk-import `token` or `Label:token` lists (up to `50` per batch, `100` accounts total).
-- Per-account client headers, `X-Super-Properties`, and Gateway `IDENTIFY` profiles, with unlimited WebSocket frame sizing (`max_msg_size=0`) for large accounts.
+- Per-account `curl_cffi` TLS impersonation, cookie jars, `v9` REST and Gateway headers, live `X-Super-Properties`, and Gateway `IDENTIFY` profiles, with unlimited WebSocket frame sizing (`max_msg_size=0`) for large accounts.
 - Configure per-account destinations, live presence (`Online`, `Idle`, `DND`, `Invisible`), platform, channel lock, stream viewing, and auto-reconnect overrides.
 - Bulk actions: **Join All**, **Apply Controls**, **Check All**, **Reconnect All**, and **Leave All**.
 
