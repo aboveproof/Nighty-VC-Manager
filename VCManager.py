@@ -3,7 +3,7 @@
 # Voice controls, session data, and multi-token account management for Nighty
 
 @nightyScript(
-    name="VC Manager v5.3.1",
+    name="VC Manager v5.3.2",
     author="@rico, @snowy, @factz",
     description="Manage voice connections, alt accounts, watchlist, channel sniper, analytics, and presets.",
     usage="/vc <join|load|leave|mute|deafen|stream|camera|alts|lock|follow|watch|snipe|timer|preset|list|history|status|stats|analytics|settings|help>"
@@ -81,7 +81,7 @@ def vc_manager_farm_script():
         )
         return
 
-    SCRIPT_VERSION = "5.3.1"
+    SCRIPT_VERSION = "5.3.2"
     PROJECT_URL = "https://github.com/aboveproof/Nighty-VC-Manager"
     VERSION_SOURCE_URL = (
         "https://raw.githubusercontent.com/aboveproof/Nighty-VC-Manager/main/VCManager.py"
@@ -1163,15 +1163,19 @@ NK.scan();
                     if not user32.SetClipboardData(13, hmem):
                         kernel32.GlobalFree(hmem)
                         return False
-                    # Exclude secret from Windows Clipboard History (Win+V) and Cloud Sync.
-                    for fmt_name in ("ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory"):
+                    # Exclude secret from Windows Clipboard History (Win+V), Cloud Sync, and Monitors.
+                    for fmt_name, dword_bytes in (
+                        ("ExcludeClipboardContentFromMonitorProcessing", b"\x01\x00\x00\x00"),
+                        ("CanIncludeInClipboardHistory", b"\x00\x00\x00\x00"),
+                        ("CanUploadToCloudClipboard", b"\x00\x00\x00\x00"),
+                    ):
                         fmt_id = user32.RegisterClipboardFormatW(fmt_name)
                         if fmt_id:
                             fmem = kernel32.GlobalAlloc(0x0002, 4)
                             if fmem:
                                 fptr = kernel32.GlobalLock(fmem)
                                 if fptr:
-                                    ctypes.memmove(fptr, b"\x00\x00\x00\x00", 4)
+                                    ctypes.memmove(fptr, dword_bytes, 4)
                                     kernel32.GlobalUnlock(fmem)
                                     if not user32.SetClipboardData(fmt_id, fmem):
                                         kernel32.GlobalFree(fmem)
@@ -1180,11 +1184,10 @@ NK.scan();
                 finally:
                     user32.CloseClipboard()
                 if auto_clear_seconds and auto_clear_seconds > 0:
-                    async def _delayed_clear(secret_val=value, delay=float(auto_clear_seconds)):
-                        await asyncio.sleep(delay)
-                        _clear_clipboard_if_matches(secret_val)
                     try:
-                        safe_create_task(_delayed_clear())
+                        timer = threading.Timer(float(auto_clear_seconds), _clear_clipboard_if_matches, args=(value,))
+                        timer.daemon = True
+                        timer.start()
                     except Exception:
                         pass
                 return True
@@ -1326,7 +1329,7 @@ NK.scan();
                     task.cancel()
             previous_ws = getattr(previous_client, "ws", None)
             if previous_ws and not previous_ws.closed:
-                await previous_ws.close()
+                await previous_ws.close(code=4000, message=b"Script reload")
             previous_session = getattr(previous_client, "http_session", None)
             if previous_session and not previous_session.closed:
                 await previous_session.close()
@@ -1608,6 +1611,7 @@ NK.scan();
             return self
 
         async def __anext__(self):
+            buf = bytearray()
             while not self.closed:
                 try:
                     item = await self._ws.recv()
@@ -1618,7 +1622,11 @@ NK.scan();
                 except Exception as err:
                     self._exc = err
                     self.closed = True
-                    self.close_code = self.close_code or getattr(self._ws, "close_code", None)
+                    self.close_code = (
+                        self.close_code
+                        or getattr(err, "code", None)
+                        or getattr(self._ws, "close_code", None)
+                    )
                     return _CurlWSMessage(aiohttp.WSMsgType.ERROR, err)
                 if isinstance(item, tuple) and len(item) >= 2:
                     raw, flags = item[0], int(item[1])
@@ -1634,14 +1642,18 @@ NK.scan();
                     raise StopAsyncIteration
                 if flags & (16 | 32):
                     continue
-                if raw is None or (raw == b"" and getattr(self._ws, "closed", False)):
+                if raw is None or (raw == b"" and not buf and getattr(self._ws, "closed", False)):
                     self.closed = True
                     self.close_code = self.close_code or getattr(self._ws, "close_code", None)
                     raise StopAsyncIteration
                 if isinstance(raw, (bytes, bytearray)):
-                    text = raw.decode("utf-8", errors="replace")
+                    buf.extend(raw)
                 else:
-                    text = str(raw)
+                    buf.extend(str(raw).encode("utf-8"))
+                # Reassemble multi-frame payloads (e.g. >64KB READY) while CONT bit (4) is set.
+                if flags & 4:
+                    continue
+                text = bytes(buf).decode("utf-8", errors="replace")
                 return _CurlWSMessage(aiohttp.WSMsgType.TEXT, text)
             raise StopAsyncIteration
 
@@ -1688,40 +1700,27 @@ NK.scan();
             }
         if key == "vr":
             return {
-                "user_agent": "Discord-Android/278014;RNA",
-                "chrome_major": "",
+                "user_agent": ident["user_agent"],
+                "chrome_major": c_major,
                 "properties": {
                     "os": "Android",
                     "browser": "Discord VR",
                     "device": "Quest",
                     "system_locale": "en-US",
-                    "has_client_mods": False,
-                    "client_version": "278.14 - rn",
-                    "release_channel": "googleRelease",
-                    "device_vendor_id": str(device_vendor_id or uuid.uuid4()),
-                    "os_version": "14",
-                    "os_sdk_version": "34",
-                    "client_build_number": 278014,
                     "client_event_source": None,
                     "client_launch_id": launch_id,
                 },
             }
         if key == "mobile":
             return {
-                "user_agent": "Discord-Android/278014;RNA",
-                "chrome_major": "",
+                "user_agent": ident["user_agent"],
+                "chrome_major": c_major,
                 "properties": {
                     "os": "Android",
                     "browser": "Discord Android",
                     "device": "Pixel 9 Pro",
                     "system_locale": "en-US",
-                    "has_client_mods": False,
-                    "client_version": "278.14 - rn",
-                    "release_channel": "googleRelease",
                     "device_vendor_id": str(device_vendor_id or uuid.uuid4()),
-                    "os_version": "15",
-                    "os_sdk_version": "35",
-                    "client_build_number": 278014,
                     "client_event_source": None,
                     "client_launch_id": launch_id,
                 },
@@ -1755,14 +1754,17 @@ NK.scan();
             },
         }
 
-    def build_discord_rest_headers(token_value, platform="desktop", json_body=False, device_vendor_id=None, client_launch_id=None):
-        plat_key = str(platform or "desktop").strip().lower()
+    def build_discord_rest_headers(token_value, platform="web", json_body=False, device_vendor_id=None, client_launch_id=None):
+        """Build REST headers aligned with the curl_cffi Chrome TLS/HTTP2 fingerprint."""
         ident = _resolve_live_discord_identity()
-        profile = get_client_profile(plat_key, client_launch_id=client_launch_id, device_vendor_id=device_vendor_id)
+        # Always use the live Chrome Web profile on REST so User-Agent, Sec-CH-UA,
+        # and X-Super-Properties match the curl_cffi Chrome TLS fingerprint 1-to-1.
+        profile = get_client_profile("web", client_launch_id=client_launch_id, device_vendor_id=device_vendor_id)
         props = dict(profile["properties"])
         super_props = base64.b64encode(
             json.dumps(props, separators=(",", ":")).encode("utf-8")
         ).decode("ascii")
+        cm = profile.get("chrome_major") or ident.get("chrome_major", "136")
         headers = {
             "Authorization": token_value,
             "User-Agent": profile["user_agent"],
@@ -1772,22 +1774,16 @@ NK.scan();
             "X-Debug-Options": "bugReporterEnabled",
             "Accept": "*/*",
             "Accept-Language": "en-US,en;q=0.9",
+            "Referer": "https://discord.com/channels/@me",
+            "Sec-CH-UA": f'"Chromium";v="{cm}", "Not(A:Brand";v="24", "Google Chrome";v="{cm}"',
+            "Sec-CH-UA-Mobile": "?0",
+            "Sec-CH-UA-Platform": '"Windows"',
+            "Sec-Fetch-Dest": "empty",
+            "Sec-Fetch-Mode": "cors",
+            "Sec-Fetch-Site": "same-origin",
         }
-        if plat_key in ("desktop", "web"):
-            headers["Origin"] = "https://discord.com"
-            headers["Referer"] = "https://discord.com/channels/@me"
-            headers["Sec-Fetch-Dest"] = "empty"
-            headers["Sec-Fetch-Mode"] = "cors"
-            headers["Sec-Fetch-Site"] = "same-origin"
-            if profile.get("chrome_major"):
-                cm = profile["chrome_major"]
-                if plat_key == "web":
-                    headers["Sec-CH-UA"] = f'"Chromium";v="{cm}", "Not(A:Brand";v="24", "Google Chrome";v="{cm}"'
-                else:
-                    headers["Sec-CH-UA"] = f'"Not?A_Brand";v="99", "Chromium";v="{cm}"'
-                headers["Sec-CH-UA-Mobile"] = "?0"
-                headers["Sec-CH-UA-Platform"] = '"Windows"'
         if json_body:
+            headers["Origin"] = "https://discord.com"
             headers["Content-Type"] = "application/json"
         return headers
 
@@ -1841,18 +1837,19 @@ NK.scan();
             token,
             name="Token",
             record_id=None,
-            platform="desktop",
+            platform="web",
             presence_status="online",
             auto_reconnect_override=None,
             lock_channel=False,
             device_vendor_id=None,
+            client_launch_id=None,
         ):
             self.token = token.strip()
             self.name = name
             self.record_id = str(record_id or "")
-            self.platform = str(platform or "desktop").strip().lower()
+            self.platform = str(platform or "web").strip().lower()
             if self.platform not in ("desktop", "web", "mobile", "vr"):
-                self.platform = "desktop"
+                self.platform = "web"
             self.presence_status = str(presence_status or "online").strip().lower()
             if self.presence_status not in ("online", "idle", "dnd", "invisible"):
                 self.presence_status = "online"
@@ -1861,7 +1858,10 @@ NK.scan();
             )
             self.lock_channel = bool(lock_channel)
             self.device_vendor_id = str(device_vendor_id or uuid.uuid4())
-            self.client_launch_id = str(uuid.uuid4())
+            self.client_launch_id = str(client_launch_id or uuid.uuid4())
+            self._unauth_drops = 0
+            self._identify_times = []
+            self._ready_at = 0.0
             self._last_anti_move_at = 0.0
             self.ws = None
             self.http_session = None
@@ -1966,14 +1966,8 @@ NK.scan();
             return True
 
         async def set_platform(self, platform_value):
-            plat = str(platform_value or "desktop").strip().lower()
-            if plat not in ("desktop", "web", "mobile", "vr"):
-                return False
-            if plat == self.platform:
-                return True
-            self.platform = plat
-            update_saved_token(self.record_id, platform=plat)
-            return await self.force_reconnect()
+            """Platform stays locked after adding an account to prevent Discord session-hijack revocations."""
+            return False
 
         def _ingest_guild_payload(self, guild_obj):
             if not isinstance(guild_obj, dict) or not guild_obj.get("id") or guild_obj.get("unavailable"):
@@ -2029,21 +2023,25 @@ NK.scan();
                             self._begin_voice_session(gid, str(cid))
 
         async def force_reconnect(self):
-            """Force a fresh gateway connection, preserving any active voice target."""
+            """Force a fresh gateway connection with a clean close and cooldown."""
             self._terminal_failure = False
             self._reconnect_attempts = 0
+            self._unauth_drops = 0
             self._clear_gateway_session()
             if self.reconnect_task and not self.reconnect_task.done():
                 self.reconnect_task.cancel()
             self.reconnect_task = None
             old_ws = self.ws
-            if old_ws and not old_ws.closed:
+            had_ws = bool(old_ws and not old_ws.closed)
+            if had_ws:
                 try:
-                    await old_ws.close(code=4000, message=b"Manual reconnect")
+                    await old_ws.close(code=1000, message=b"Manual reconnect")
                 except Exception:
                     pass
             if self.ws is old_ws:
                 self.ws = None
+            if had_ws:
+                await asyncio.sleep(2.0)
             return await self.start_gateway()
 
         def _voice_target_names(self, guild_id, channel_id):
@@ -2133,13 +2131,16 @@ NK.scan();
             try:
                 parsed = urlparse(raw if "://" in raw else f"wss://{raw}")
                 hostname = str(parsed.hostname or "").lower().rstrip(".")
-                if parsed.scheme.lower() != "wss" or not (
-                    hostname == "gateway.discord.gg" or hostname.endswith(".discord.gg")
+                if (
+                    parsed.scheme.lower() != "wss"
+                    or parsed.username is not None
+                    or parsed.password is not None
+                    or parsed.port not in (None, 443)
+                    or str(parsed.path or "") not in ("", "/")
+                    or not re.fullmatch(r"gateway(?:-[a-z0-9-]+)?\.discord\.gg", hostname)
                 ):
                     return "wss://gateway.discord.gg"
-                port = f":{parsed.port}" if parsed.port else ""
-                path = str(parsed.path or "").rstrip("/")
-                return f"wss://{hostname}{port}{path}"
+                return f"wss://{hostname}"
             except (TypeError, ValueError):
                 return "wss://gateway.discord.gg"
 
@@ -2455,6 +2456,19 @@ NK.scan();
                     },
                 })
                 return
+            now_m = time.monotonic()
+            self._identify_times = [t_i for t_i in self._identify_times if (now_m - t_i) < 300.0]
+            if len(self._identify_times) >= 4:
+                self._set_status(
+                    "Identify cooldown",
+                    "Paused sign-in for 5 minutes to protect this token from Discord IDENTIFY limits.",
+                )
+                try:
+                    await gateway_ws.close(code=1000, message=b"Identify circuit breaker")
+                except Exception:
+                    pass
+                return
+            self._identify_times.append(now_m)
             profile = get_client_profile(
                 self.platform,
                 client_launch_id=self.client_launch_id,
@@ -2745,12 +2759,13 @@ NK.scan();
 
                 connection_error = None
                 self.ws = None
+                # Keep WebSocket HTTP Upgrade headers aligned with the curl_cffi Chrome TLS fingerprint.
+                ws_web_profile = get_client_profile("web", client_launch_id=self.client_launch_id, device_vendor_id=self.device_vendor_id)
                 ws_headers = {
-                    "User-Agent": get_client_profile(self.platform, client_launch_id=self.client_launch_id, device_vendor_id=self.device_vendor_id)["user_agent"],
+                    "User-Agent": ws_web_profile["user_agent"],
+                    "Origin": "https://discord.com",
                     "Accept-Language": "en-US,en;q=0.9",
                 }
-                if self.platform not in ("mobile", "vr"):
-                    ws_headers["Origin"] = "https://discord.com"
                 tls_sess = await self._ensure_tls_session()
                 for gateway_base in gateway_bases:
                     gateway_base = self._normalise_gateway_base(gateway_base)
@@ -2917,6 +2932,8 @@ NK.scan();
                             self._heartbeat_acknowledged = True
                             now_mono = time.monotonic()
                             self._last_heartbeat_ack_at = now_mono
+                            if self._ready_at > 0 and (now_mono - self._ready_at) >= 60.0:
+                                self._reconnect_attempts = 0
                             if self._last_heartbeat_sent_at > 0:
                                 self.latency_ms = max(0, int(round((now_mono - self._last_heartbeat_sent_at) * 1000)))
                         elif t == "READY":
@@ -2946,7 +2963,8 @@ NK.scan();
                                 refresh_destination_account_items(preserve_selection=True)
                             except (NameError, RuntimeError):
                                 pass
-                            self._reconnect_attempts = 0
+                            self._ready_at = time.monotonic()
+                            self._unauth_drops = 0
                             self._authenticated_generation = gateway_generation
                             self._gateway_ready.set()
                             if not self.is_in_vc and self.desired_guild_id and self.desired_channel_id:
@@ -3029,7 +3047,8 @@ NK.scan();
                                     c for c in self.channel_cache[gid_str] if c.get("id") != del_cid
                                 ]
                         elif t == "RESUMED":
-                            self._reconnect_attempts = 0
+                            self._ready_at = time.monotonic()
+                            self._unauth_drops = 0
                             self._authenticated_generation = gateway_generation
                             self._gateway_ready.set()
                             resumed_vs = getattr(self, "_resumable_voice_state", None)
@@ -3258,7 +3277,7 @@ NK.scan();
             finally:
                 if not gateway_ws.closed:
                     try:
-                        await gateway_ws.close()
+                        await gateway_ws.close(code=4000 if should_reconnect else 1000)
                     except Exception as error:
                         print(f"[VC Manager] Could not close gateway for {self.name}: {sanitize_log_text(error)}", type_="ERROR")
                 is_current_generation = (
@@ -3292,11 +3311,26 @@ NK.scan();
                     self._restore_task = None
                 self._refresh_row()
                 if is_current_generation and self._can_auto_reconnect() and should_reconnect:
-                    self._reconnect_attempts += 1
-                    delay = self._retry_delay or min(pacing_reconnect_base * (2 ** min(self._reconnect_attempts - 1, 5)), 180)
-                    delay += random.uniform(0.0, min(4.0, delay * 0.15))
-                    self._retry_delay = None
-                    self._schedule_reconnect(delay)
+                    was_authed = (self._authenticated_generation == gateway_generation)
+                    if not was_authed:
+                        self._unauth_drops += 1
+                        if self._unauth_drops >= 4:
+                            self._retry_delay = None
+                            self._set_status(
+                                "Sign-in paused",
+                                "Gateway dropped before sign-in finished. Check this account, then click Reconnect Gateway.",
+                            )
+                        else:
+                            delay = min(15.0 * (2 ** (self._unauth_drops - 1)), 120.0) + random.uniform(1.0, 4.0)
+                            self._retry_delay = None
+                            self._schedule_reconnect(delay)
+                    else:
+                        self._reconnect_attempts += 1
+                        exp_delay = min(pacing_reconnect_base * (2 ** min(self._reconnect_attempts - 1, 5)), 180.0)
+                        delay = max(float(self._retry_delay or 0.0), exp_delay)
+                        delay += random.uniform(0.0, min(4.0, delay * 0.15))
+                        self._retry_delay = None
+                        self._schedule_reconnect(delay)
                 elif is_current_generation and not self._closing and should_reconnect and not self._effective_auto_reconnect():
                     self._retry_delay = None
                     self._set_status("Disconnected", "Gateway closed. Auto-Reconnect is off for this account.")
@@ -3881,15 +3915,21 @@ NK.scan();
                     vendor_id = str(uuid.uuid4())
                     item["device_vendor_id"] = vendor_id
                     data_changed = True
+                launch_id = str(item.get("client_launch_id") or "").strip()
+                if not launch_id:
+                    launch_id = str(uuid.uuid4())
+                    item["client_launch_id"] = launch_id
+                    data_changed = True
                 client = GatewayVoiceClient(
                     token_str,
                     name=name_str,
                     record_id=tok_id,
-                    platform=item.get("platform", "desktop"),
+                    platform=item.get("platform", "web"),
                     presence_status=item.get("presence_status", "online"),
                     auto_reconnect_override=reconn_override,
                     lock_channel=as_bool(item.get("lock_channel", False)),
                     device_vendor_id=vendor_id,
+                    client_launch_id=launch_id,
                 )
                 if item.get("user_id"):
                     client.user_id = str(item["user_id"])
@@ -7309,7 +7349,7 @@ const createDropdown = (mountEl, opts) => {
     CONN_HTML = r"""
 <div class="stack conn-wrap">
   <div class="between">
-    <h3 class="card-h">VC Manager <span class="count-pill" id="c-ver">v5.3.1</span></h3>
+    <h3 class="card-h">VC Manager <span class="count-pill" id="c-ver">v5.3.2</span></h3>
     <button type="button" class="btn sm" id="c-ref">Refresh</button>
   </div>
   <div class="field">
@@ -7347,7 +7387,7 @@ const chDD = createDropdown(nk.$('#c-ch-dd'), {
 const apply = st => {
   if (!st) return;
   S = st;
-  nk.$('#c-ver').textContent = 'v' + (S.version || '5.3.1');
+  nk.$('#c-ver').textContent = 'v' + (S.version || '5.3.2');
   nk.$('#c-join').disabled = !!S.connected;
   nk.$('#c-leave').disabled = !S.connected;
 
@@ -7732,7 +7772,13 @@ if (window.NK && NK.ensureState) NK.ensureState(nk.key, apply); else nk.call('ge
     # ---- Card 6: Automation & Settings (locked height 226px so right & left columns end evenly) ----
     AUTO_CSS = BASE_CSS + r"""
 .auto-wrap { height: 226px; }
+.auto-wrap .tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: 2px; }
+.auto-wrap .tabs::-webkit-scrollbar { display: none; }
+.auto-wrap .tab-btn { white-space: nowrap; flex: 0 0 auto; font-size: 11.5px; padding: 6px 9px; }
 .auto-pane { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.pc-grid { display: flex; align-items: flex-end; gap: 6px; flex-wrap: wrap; }
+.pc-item { display: flex; flex-direction: column; gap: 2px; }
+.pc-item span { font-size: 10px; color: var(--dim); }
 .sw-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 18px; }
 .plist { display: flex; flex-direction: column; gap: 6px; max-height: 112px; overflow-y: auto; }
 .pitem { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 10px; border-radius: 9px; background: var(--surface-subtle); border: 1px solid var(--line); }
@@ -7821,13 +7867,12 @@ if (window.NK && NK.ensureState) NK.ensureState(nk.key, apply); else nk.call('ge
       <button type="button" class="btn sm primary" id="av-save">Save Target</button>
     </div>
     <div class="field" style="padding-top:6px;border-top:1px solid var(--line);">
-      <span class="lbl">Join Stagger (s) · Anti-Move (s) · Reconnect Base (s)</span>
-      <div class="row">
-        <input type="number" step="0.1" min="0.2" max="15" class="inp" id="pc-jmin" title="Join stagger min (s)" style="min-height:31px;width:62px;padding:0 6px;font-size:12px;" />
-        <input type="number" step="0.1" min="0.5" max="30" class="inp" id="pc-jmax" title="Join stagger max (s)" style="min-height:31px;width:62px;padding:0 6px;font-size:12px;" />
-        <input type="number" step="0.1" min="0.6" max="30" class="inp" id="pc-am" title="Anti-move delay (s)" style="min-height:31px;width:62px;padding:0 6px;font-size:12px;" />
-        <input type="number" step="0.5" min="1" max="60" class="inp" id="pc-rb" title="Reconnect base delay (s)" style="min-height:31px;width:62px;padding:0 6px;font-size:12px;" />
-        <button type="button" class="btn sm primary" id="pc-save">Save</button>
+      <div class="pc-grid">
+        <div class="pc-item"><span>Stagger Min (s)</span><input type="number" step="0.1" min="0.2" max="15" class="inp" id="pc-jmin" style="min-height:30px;width:68px;padding:0 6px;font-size:12px;" /></div>
+        <div class="pc-item"><span>Stagger Max (s)</span><input type="number" step="0.1" min="0.5" max="30" class="inp" id="pc-jmax" style="min-height:30px;width:68px;padding:0 6px;font-size:12px;" /></div>
+        <div class="pc-item"><span>Anti-Move (s)</span><input type="number" step="0.1" min="0.6" max="30" class="inp" id="pc-am" style="min-height:30px;width:68px;padding:0 6px;font-size:12px;" /></div>
+        <div class="pc-item"><span>Reconnect (s)</span><input type="number" step="0.5" min="1" max="60" class="inp" id="pc-rb" style="min-height:30px;width:68px;padding:0 6px;font-size:12px;" /></div>
+        <button type="button" class="btn sm primary" id="pc-save" style="height:30px;">Save</button>
       </div>
     </div>
   </div>
@@ -8076,6 +8121,13 @@ if (window.NK && NK.ensureState) NK.ensureState(nk.key, apply); else nk.call('ge
     # ---- Card 8: Account Destination (locked height 268px on desktop, auto on mobile) ----
     TOK_DEST_CSS = BASE_CSS + r"""
 .td-wrap { min-height: 268px; justify-content: space-between; }
+.ro-field {
+  min-height: 36px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 0 11px; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--surface-subtle); color: var(--muted); font-size: 12.5px; font-weight: 500;
+  cursor: default; user-select: none;
+}
+.ro-tag { font-size: 10.5px; color: var(--dim); font-weight: 600; }
 @media (max-width: 900px) { .td-wrap { min-height: auto; } }
 """
     TOK_DEST_HTML = r"""
@@ -8095,7 +8147,10 @@ if (window.NK && NK.ensureState) NK.ensureState(nk.key, apply); else nk.call('ge
     </div>
     <div class="row stack-sm">
       <div class="field"><span class="lbl">Presence</span><div id="td-pres-dd"></div></div>
-      <div class="field"><span class="lbl">Client Platform</span><div id="td-plat-dd"></div></div>
+      <div class="field">
+        <span class="lbl">Client Platform</span>
+        <div class="ro-field" id="td-plat-val" title="Locked after adding so Discord does not revoke this token."><span id="td-plat-txt">-</span><span class="ro-tag">Locked</span></div>
+      </div>
     </div>
   </div>
   <div class="between">
@@ -8123,24 +8178,14 @@ const presDD = createDropdown(nk.$('#td-pres-dd'), {
   placeholder: 'Online',
   onChange: val => nk.call('dest_set_presence', val),
 });
-const platDD = createDropdown(nk.$('#td-plat-dd'), {
-  placeholder: 'Desktop',
-  onChange: val => nk.call('dest_set_platform', val),
-});
 const PRES_ITEMS = [
   { id: 'online', title: 'Online', dot: '#22c55e' },
   { id: 'idle', title: 'Idle', dot: '#f59e0b' },
   { id: 'dnd', title: 'Do Not Disturb', dot: '#ef4444' },
   { id: 'invisible', title: 'Invisible', dot: '#71717a' },
 ];
-const PLAT_ITEMS = [
-  { id: 'desktop', title: 'Desktop' },
-  { id: 'web', title: 'Web' },
-  { id: 'mobile', title: 'Mobile' },
-  { id: 'vr', title: 'VR' },
-];
+const PLAT_LABELS = { web: 'Web', desktop: 'Desktop', mobile: 'Mobile', vr: 'VR' };
 presDD.setItems(PRES_ITEMS, 'online');
-platDD.setItems(PLAT_ITEMS, 'desktop');
 
 const apply = S => {
   if (!S) return;
@@ -8152,7 +8197,6 @@ const apply = S => {
   const has = !!d.account_id;
   srvDD.setDisabled(!has);
   presDD.setDisabled(!has);
-  platDD.setDisabled(!has);
   srvDD.setItems((d.servers || []).map(g => ({ id: g.id, title: g.title, icon_url: g.icon_url || '', show_fallback_icon: true })), d.guild_id || '');
 
   chDD.setDisabled(!d.guild_id || !(d.channels || []).length);
@@ -8161,7 +8205,12 @@ const apply = S => {
   nk.$('#td-join').disabled = !(d.account_id && d.guild_id && d.channel_id);
   nk.$('#td-hint').textContent = d.hint || '';
   const sel = accts.find(x => x.id === d.account_id);
-  if (sel) { presDD.setValue(sel.presence_status || 'online'); platDD.setValue(sel.platform || 'desktop'); }
+  if (sel) {
+    presDD.setValue(sel.presence_status || 'online');
+    nk.$('#td-plat-txt').textContent = PLAT_LABELS[sel.platform || 'web'] || String(sel.platform || 'Web');
+  } else {
+    nk.$('#td-plat-txt').textContent = '-';
+  }
 };
 nk.$('#td-ref').onclick = () => nk.call('dest_refresh');
 nk.$('#td-join').onclick = () => nk.call('dest_join');
@@ -8299,8 +8348,6 @@ const openMenu = (acct, anchor) => {
   item('Channel Lock', { action: 'toggle_lock' }, '', acct.lock_channel ? 'On' : 'Off');
   sep(); lbl('Presence');
   [['online', 'Online'], ['idle', 'Idle'], ['dnd', 'DND'], ['invisible', 'Invisible']].forEach(([v, t]) => item(t, { action: 'presence', value: v }, '', acct.presence_status === v ? 'Active' : ''));
-  sep(); lbl('Platform');
-  [['desktop', 'Desktop'], ['web', 'Web'], ['mobile', 'Mobile'], ['vr', 'VR']].forEach(([v, t]) => item(t, { action: 'platform', value: v }, '', acct.platform === v ? 'Active' : ''));
   sep();
   item('Copy Token', { action: 'copy_token' });
   item('Remove Account', { action: 'remove' }, 'danger');
@@ -8946,8 +8993,8 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
                     json.dump(payload, f, indent=2)
             else:
                 def _csv_safe(val):
-                    s = str(val or "")
-                    if s.startswith(("\t", "\r")) or s.lstrip().startswith(("=", "+", "-", "@")):
+                    s = str(val or "").replace("\r", " ").replace("\n", " ")
+                    if s.startswith("\t") or s.lstrip(" \t\v\f").startswith(("=", "+", "-", "@", "|", "%")):
                         return "'" + s
                     return s
                 out_path = export_dir / f"vc_manager_export_{ts}.csv"
@@ -9992,7 +10039,7 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
                 reply_form("Paste a Discord user token first.")
                 return
             if len(tok) > 256 or tok.lower().startswith(("bot ", "bearer ")) or any(c.isspace() or ord(c) < 32 or ord(c) > 126 for c in tok):
-                reply_form("Invalid token format. Paste the raw user token only.")
+                reply_form("Invalid token format. Paste the raw user token.")
                 return
             data = load_tokens()
             if data.get("_load_error"):
@@ -10006,7 +10053,13 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
                 return
 
             vendor_id = str(uuid.uuid4())
-            ok, uinfo, verr = await verify_discord_token(tok, platform=plat, device_vendor_id=vendor_id)
+            launch_id = str(uuid.uuid4())
+            ok, uinfo, verr = await verify_discord_token(
+                tok,
+                platform=plat,
+                device_vendor_id=vendor_id,
+                client_launch_id=launch_id,
+            )
             if not ok:
                 reply_form(verr)
                 tab.toast("Token rejected", verr, "ERROR")
@@ -10040,6 +10093,7 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
                     "platform": plat,
                     "presence_status": "online",
                     "device_vendor_id": vendor_id,
+                    "client_launch_id": launch_id,
                     "preferred_guild_id": "",
                     "preferred_channel_id": "",
                     "stay_connected": False,
@@ -10048,7 +10102,15 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
                     reply_form("Could not write vc_manager_tokens.json. Check permissions.")
                     return
 
-            client = GatewayVoiceClient(tok, name=name, record_id=new_id, platform=plat, presence_status="online", device_vendor_id=vendor_id)
+            client = GatewayVoiceClient(
+                tok,
+                name=name,
+                record_id=new_id,
+                platform=plat,
+                presence_status="online",
+                device_vendor_id=vendor_id,
+                client_launch_id=launch_id,
+            )
             client.user_id = uid or None
             av_hash = str(uinfo.get("avatar") or "")
             if uid and av_hash:
@@ -10115,7 +10177,8 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
                 if idx > 0:
                     await asyncio.sleep(1.0)
                 vid = str(uuid.uuid4())
-                ok, uinfo, err_msg = await verify_discord_token(tok, platform="web", device_vendor_id=vid)
+                lid = str(uuid.uuid4())
+                ok, uinfo, err_msg = await verify_discord_token(tok, platform="web", device_vendor_id=vid, client_launch_id=lid)
                 if not ok or not uinfo:
                     if "rate-limited" in str(err_msg or "").lower():
                         skipped += len(lines) - idx
@@ -10131,7 +10194,7 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
                 nid = str(uuid.uuid4())
                 rec = {
                     "id": nid, "token": tok, "name": name, "user_id": uid,
-                    "platform": "web", "presence_status": "online", "device_vendor_id": vid,
+                    "platform": "web", "presence_status": "online", "device_vendor_id": vid, "client_launch_id": lid,
                     "preferred_guild_id": "", "preferred_channel_id": "", "stay_connected": False,
                 }
                 existing_toks.add(tok)
@@ -10165,7 +10228,14 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
                         reply_bulk("Failed to write token file.")
                         return
                 for rec, av_url in accepted:
-                    cl = GatewayVoiceClient(rec["token"], name=rec["name"], record_id=rec["id"], device_vendor_id=rec["device_vendor_id"])
+                    cl = GatewayVoiceClient(
+                        rec["token"],
+                        name=rec["name"],
+                        record_id=rec["id"],
+                        platform=rec.get("platform", "web"),
+                        device_vendor_id=rec["device_vendor_id"],
+                        client_launch_id=rec.get("client_launch_id"),
+                    )
                     cl.user_id = rec["user_id"] or None
                     cl.avatar_url = av_url
                     token_clients[rec["id"]] = cl
@@ -10387,13 +10457,6 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
             tab.toast("Presence updated", f"{client.name} is now {val}.", "SUCCESS")
             push_dashboard_state()
 
-    async def nk_dest_set_platform(val):
-        client = token_clients.get(str(selected_token_id or ""))
-        if client:
-            tab.toast("Switching platform", f"Reconnecting {client.name} as {val}...", "INFO")
-            await client.set_platform(val)
-            push_dashboard_state()
-
     async def nk_dest_refresh():
         tid = selected_token_id
         gid = selected_token_guild_id
@@ -10501,10 +10564,7 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
             tab.toast("Presence", f"{client.name}: {val}", "SUCCESS")
             push_dashboard_state()
         elif act == "platform":
-            val = str(payload.get("value") or "desktop")
-            tab.toast("Platform", f"Switching {client.name} to {val}...", "INFO")
-            await client.set_platform(val)
-            push_dashboard_state()
+            tab.toast("Platform Locked", "Remove and re-add this account to change its platform. Switching live tokens causes Discord revocations.", "INFO")
         elif act == "watch_stream":
             sid = str(payload.get("streamer_id") or "").strip()
             sname = str(payload.get("streamer_name") or "").strip()
@@ -10605,7 +10665,6 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
         "dest_select_server": nk_dest_select_server,
         "dest_select_channel": nk_dest_select_channel,
         "dest_set_presence": nk_dest_set_presence,
-        "dest_set_platform": nk_dest_set_platform,
         "dest_refresh": nk_dest_refresh,
         "dest_join": nk_dest_join,
         "token_action": nk_token_action,
@@ -10621,7 +10680,7 @@ const init = s => { if (s) { S = s; draw(); } }; if (window.NK && NK.ensureState
     nk_view(controls_card, "vc_ctrls", html=CTRLS_HTML, css=CTRLS_CSS, js=CTRLS_JS, on=_pick("get_state", "set_control"), mode="shadow")
     nk_view(auto_card, "vc_auto", html=AUTO_HTML, css=AUTO_CSS, js=AUTO_JS, on=_pick("get_state", "set_auto", "set_follow_target", "set_auto_view_target", "save_pacing", "soundboard_refresh", "soundboard_play", "save_timer", "preset_save", "preset_load", "preset_delete", "watch_add", "watch_remove", "watch_join", "snipe_toggle"), mode="shadow")
     nk_view(tok_add_card, "vc_tok_add", html=TOK_ADD_HTML, css=TOK_ADD_CSS, js=TOK_ADD_JS, on=_pick("get_state", "add_token", "bulk_import", "bulk_control", "bulk_action", "set_control"), mode="shadow")
-    nk_view(tok_dest_card, "vc_tok_dest", html=TOK_DEST_HTML, css=TOK_DEST_CSS, js=TOK_DEST_JS, on=_pick("get_state", "dest_select_account", "dest_select_server", "dest_select_channel", "dest_set_presence", "dest_set_platform", "dest_refresh", "dest_join"), mode="shadow")
+    nk_view(tok_dest_card, "vc_tok_dest", html=TOK_DEST_HTML, css=TOK_DEST_CSS, js=TOK_DEST_JS, on=_pick("get_state", "dest_select_account", "dest_select_server", "dest_select_channel", "dest_set_presence", "dest_refresh", "dest_join"), mode="shadow")
     nk_view(tok_tbl_card, "vc_tok_tbl", html=TOK_TBL_HTML, css=TOK_TBL_CSS, js=TOK_TBL_JS, on=_pick("get_state", "token_action", "open_logs"), mode="shadow")
 
     # ==================== STARTUP SEQUENCE ====================

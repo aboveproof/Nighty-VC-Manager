@@ -4,7 +4,7 @@
 
 Voice controls, session tracking, automation, slash commands, and multi-account connections for Nighty.
 
-[![Version](https://img.shields.io/badge/version-5.3.1-5865F2?style=flat-square)](./VCManager.py)
+[![Version](https://img.shields.io/badge/version-5.3.2-5865F2?style=flat-square)](./VCManager.py)
 [![NightyScript](https://img.shields.io/badge/NightyScript-5.1-111827?style=flat-square)](https://github.com/aboveproof/nighty-docs)
 [![Python](https://img.shields.io/badge/Python-3.14-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)](https://github.com/aboveproof/Nighty-VC-Manager/blob/main/LICENSE)
@@ -20,11 +20,24 @@ You control your primary Nighty account and optional secondary accounts from one
 > [!WARNING]
 > Nighty is a Discord selfbot. Selfbots and user-account automation can violate Discord's Terms of Service and put accounts at risk. This project is unaffiliated with Discord or Nighty. You assume responsibility for your usage.
 
-## Changelog (v5.3.1)
+## Changelog (v5.3.2)
+
+### Token Safety, TLS Alignment & Gateway Stability
+- Locked **Client Platform** after adding an account (read-only badge in **Account Destination**, removed live platform switching from the **Managed Accounts `⋮`** menu) so live tokens are not revoked by mid-session OS switches.
+- Aligned all REST (`build_discord_rest_headers`) and Gateway WebSocket upgrade headers with the live Chrome `web` profile matching `curl_cffi` Chrome TLS, stripped mismatched `Discord-Android/278014;RNA` and `googleRelease` fields from `vr` and `mobile`, and omitted `Origin` on same-origin `GET` requests.
+- Fixed `_CurlWSAdapter` to reassemble multi-frame `CONT` WebSocket payloads (>64 KB `READY` frames) and extract close codes from exceptions.
+- Added a per-token `IDENTIFY` sliding-window circuit breaker (max 4 `op 2` sign-ins in 5 minutes), unauthenticated-drop backoff (`Sign-in paused` after 4 drops), true exponential backoff (`max(retry_delay, exp_delay)`), clean `code 1000` + `2.0s` teardown on `force_reconnect()`, and `code 4000` session preservation on script reload.
+- Persisted `client_launch_id` per account across verification, gateway sessions, and restarts, and fixed `nk_bulk_import` passing `platform` and `client_launch_id` into `GatewayVoiceClient`.
+- Hardened `_normalise_gateway_base`, Windows clipboard privacy flags (`ExcludeClipboardContentFromMonitorProcessing = 1`, `CanUploadToCloudClipboard = 0`, reload-safe `threading.Timer` auto-clear), CSV export escaping (`\r`, `\n`, `|`, `%`), and tightened the **Automation & Settings** 7-tab bar and Pacing input labels.
+
+<details>
+<summary><strong>Previous Release: v5.3.1</strong></summary>
 
 ### Gateway WebSocket TLS Spoofing & Web Default
 - Routed alt Gateway WebSockets (`start_gateway`) through `curl_cffi` `AsyncSession.ws_connect` via `_CurlWSAdapter` so REST and Gateway share the exact same Chrome TLS fingerprint (with automatic fallback to `aiohttp`).
 - Changed the default platform in **Add Account** and **Bulk Import** from **Desktop** to **Web** so browser-copied tokens match the Chrome client type that issued them.
+
+</details>
 
 <details>
 <summary><strong>Previous Release: v5.3.0</strong></summary>
