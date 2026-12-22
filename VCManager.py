@@ -3,7 +3,7 @@
 # Voice controls, session data, and multi-token account management for Nighty
 
 @nightyScript(
-    name="VC Manager v5.3.2",
+    name="VC Manager v5.3.3",
     author="@rico, @snowy, @factz",
     description="Manage voice connections, alt accounts, watchlist, channel sniper, analytics, and presets.",
     usage="/vc <join|load|leave|mute|deafen|stream|camera|alts|lock|follow|watch|snipe|timer|preset|list|history|status|stats|analytics|settings|help>"
@@ -81,7 +81,7 @@ def vc_manager_farm_script():
         )
         return
 
-    SCRIPT_VERSION = "5.3.2"
+    SCRIPT_VERSION = "5.3.3"
     PROJECT_URL = "https://github.com/aboveproof/Nighty-VC-Manager"
     VERSION_SOURCE_URL = (
         "https://raw.githubusercontent.com/aboveproof/Nighty-VC-Manager/main/VCManager.py"
@@ -4889,7 +4889,8 @@ NK.scan();
         intentional_disconnect = False
         prev_channel = get_current_voice_channel() or active_channel
         prev_guild_id = str(getattr(getattr(prev_channel, "guild", None), "id", "") or "")
-        if prev_channel and prev_guild_id and prev_guild_id != str(guild_id):
+        prev_channel_id = str(getattr(prev_channel, "id", "") or "")
+        if prev_guild_id and (prev_guild_id != str(guild_id) or prev_channel_id != str(channel_id)):
             close_participant_sessions(getattr(prev_channel, "id", None))
             if connection_start_time:
                 record_session(prev_channel, connection_start_time)
@@ -5026,6 +5027,10 @@ NK.scan();
             # A move to another channel either snaps back (if Lock Channel is on) or ends the managed session.
             if new_channel and str(new_channel.id) != target_channel_id:
                 if is_lock_channel and not intentional_disconnect:
+                    if old_channel and str(old_channel.id) == target_channel_id:
+                        close_participant_sessions(old_channel.id)
+                        record_session(old_channel, connection_start_time)
+                        set_connection_start(None)
                     now_mono = time.monotonic()
                     existing_snap = runtime_state.get("primary_snap_back")
                     if not existing_snap or existing_snap.done():
@@ -5739,7 +5744,7 @@ NK.scan();
             describe={"channel_id": "Numeric voice channel ID"}
         )
         async def slash_vc_load(ctx, channel_id: str):
-            nonlocal intentional_disconnect, is_muted, is_deafened, is_streaming, is_camera_on
+            nonlocal is_muted, is_deafened, is_streaming, is_camera_on
             if not await slash_owner_only(ctx):
                 return
             channel_id = str(channel_id or "").strip()
@@ -5755,11 +5760,8 @@ NK.scan();
                 )
             old_state = (is_muted, is_deafened, is_streaming, is_camera_on)
             is_muted = is_deafened = is_streaming = is_camera_on = True
-            intentional_disconnect = False
-            set_managed_target(guild.id, target.id, target.name)
-            if not await send_voice_state(guild.id, target.id):
+            if not await connect(guild.id, target.id):
                 is_muted, is_deafened, is_streaming, is_camera_on = old_state
-                set_managed_target()
                 update_all_ui()
                 return await ctx.send_v2("Connection Failed", "Discord rejected the voice join request.")
 
@@ -7349,7 +7351,7 @@ const createDropdown = (mountEl, opts) => {
     CONN_HTML = r"""
 <div class="stack conn-wrap">
   <div class="between">
-    <h3 class="card-h">VC Manager <span class="count-pill" id="c-ver">v5.3.2</span></h3>
+    <h3 class="card-h">VC Manager <span class="count-pill" id="c-ver">v5.3.3</span></h3>
     <button type="button" class="btn sm" id="c-ref">Refresh</button>
   </div>
   <div class="field">
@@ -7387,7 +7389,7 @@ const chDD = createDropdown(nk.$('#c-ch-dd'), {
 const apply = st => {
   if (!st) return;
   S = st;
-  nk.$('#c-ver').textContent = 'v' + (S.version || '5.3.2');
+  nk.$('#c-ver').textContent = 'v' + (S.version || '5.3.3');
   nk.$('#c-join').disabled = !!S.connected;
   nk.$('#c-leave').disabled = !S.connected;
 
